@@ -107,6 +107,9 @@ canary into an owner-only temporary directory. It rechecks the measurements
 and verifies the App Server's Apple signature before execution. The proof
 requires an empty profile and passes a fixed environment without credentials.
 It uses the same default-deny policy for the canary and the App Server.
+The bootstrap rules allow opening the root directory itself for the macOS
+loader and reading the single `hw.pagesize_compat` value for Node's allocator.
+Files below the root directory still require their own allowlist rules.
 Before starting App Server, the canary must be denied an outside file read
 and write, a subprocess launch, and an outbound loopback connection. The
 probe opens no listener.
@@ -131,8 +134,60 @@ Node 24.18.0 executables. This signed-out proof does not use a saved profile.
 ```
 
 A pass reports `STARTUP_ONLY`, zero inference requests, and
-`live_launch_permitted: false`. The signed-in credential boundary, actual
-provider egress, spend verification and local approval remain separate gates.
+`live_launch_permitted: false`. This receipt covers the stdio connection and
+cleanup. App Server can initialize that connection after falling back to
+defaults.
+
+Run the separate strict probe before evaluating an authenticated session.
+It uses the same sandbox and starts no thread or turn.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tools/local-coordination-pilot/startup-only-launcher.py \
+  --app-server-strict-startup "$app_server_binary" "$node_binary"
+```
+
+On the M4, the pinned App Server's initialization-only exchange passed. An
+empty, credential-free `thread/start` under the same sandbox returned
+`-32600` after a managed-preferences synchronization warning. The strict
+probe must hold when the vendor refuses to load managed configuration.
+Preserve that policy check when qualifying a supported launch context.
+[Pinned App Server configuration loading](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/src/lib.rs)
+
+Even a `STRICT_STARTUP_ONLY` receipt leaves the effective thread settings,
+signed-in credential boundary, provider egress, spend verification, and local
+approval to be checked separately.
+
+#### M4 managed-policy qualification
+
+A disposable M4 probe qualified a candidate launch profile without changing
+the launcher policy. The profile used global lookups for
+`com.apple.cfprefsd.agent` and `com.apple.cfprefsd.daemon`, plus
+`ipc-posix-shm-read-data` limited to the `apple.cfprefs.` namespace.
+It explicitly denied ordinary preference reads and writes. The baseline,
+either lookup alone with shared-memory access, and both lookups with only
+shared-memory metadata access failed to synchronize a synthetic domain.
+The candidate with both lookups and data reads succeeded.
+
+The candidate denied the outside file, subprocess and loopback canaries.
+Policy queries reported denial for a Keychain service lookup and for synthetic
+preference reads and writes. Apple's preferences client could read a known
+value from a disposable file in the control and was denied that same read
+under the candidate. The fixture file was unchanged.
+
+The signed pinned App Server passed strict startup and opened one empty
+ephemeral thread under the candidate. Readback confirmed the requested
+provider and model, read-only sandbox, disabled network access, no approval
+prompts and no instruction sources. The supervisor reaped the App Server and
+removed the temporary profile. The probe sent zero model requests.
+
+This result covers an empty profile on the tested M4. Qualification of the
+candidate for signed-in use requires review of the shared-memory boundary,
+evidence that a forced test policy is honored in an isolated context, and
+credential isolation and cleanup checks. Live admission requires verified
+provider spend evidence and fresh local approval.
+[Apple preferences sandbox observations](https://github.com/microsoft/mxc/issues/1802) ·
+[Pinned Codex managed-preferences loader](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/loader/macos.rs)
 
 ## DOSAI-managed review
 

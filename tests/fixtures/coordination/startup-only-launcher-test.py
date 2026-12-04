@@ -108,6 +108,17 @@ class StartupLauncherTest(unittest.TestCase):
         with self.assertRaises(launcher.Hold):
             launcher.unique_json([('account', None), ('account', {})])
 
+    def test_app_server_bootstrap_allows_only_the_root_entry_and_page_size_query(self):
+        profile = launcher.app_server_profile(Path('/fixture/app-server'), Path('/fixture/home'))
+        rules = profile.splitlines()
+        self.assertIn('(deny default)', rules)
+        self.assertIn('(allow file-read-data (literal "/"))', rules)
+        self.assertNotIn('(subpath "/")', profile)
+        self.assertEqual(
+            [rule for rule in rules if rule.startswith('(allow sysctl')],
+            ['(allow sysctl-read (sysctl-name "hw.pagesize_compat"))'],
+        )
+
     def test_app_server_startup_only_uses_two_methods_and_checks_reaped_group(self):
         with tempfile.TemporaryDirectory(dir=launcher.PILOT) as name:
             home = Path(name)
@@ -119,8 +130,9 @@ class StartupLauncherTest(unittest.TestCase):
                     patch.object(launcher.os, 'getpgid', return_value=42), \
                     patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel, \
                     patch.object(launcher, 'require_group_absent') as absent:
-                launcher.app_server_startup(Path('/fixture/app-server'), home)
+                launcher.app_server_startup(Path('/fixture/app-server'), home, strict_config=True)
         self.assertEqual([call.args[1]['method'] for call in send.call_args_list], ['initialize', 'initialized'])
+        self.assertEqual(spawn.call_args.args[3], ['--strict-config', *launcher.APP_SERVER_ARGS])
         self.assertIs(spawn.call_args.kwargs['profile'], launcher.app_server_profile)
         self.assertIs(spawn.call_args.kwargs['own_session'], True)
         cancel.assert_called_once_with(child, Path('/fixture/app-server'), (0, -launcher.signal.SIGTERM))
@@ -131,6 +143,7 @@ class StartupLauncherTest(unittest.TestCase):
             (18, {'id': 1, 'result': {'userAgent': 'fixture'}}),
             (42, {'id': True, 'result': {'userAgent': 'fixture'}}),
             (42, {'id': 1, 'method': 'item/tool/requestUserInput', 'result': {'userAgent': 'fixture'}}),
+            (42, {'method': 'configWarning', 'params': {'summary': 'Invalid configuration'}}),
             (42, {'id': 1, 'result': {}}),
             (42, None),
         ]:
@@ -138,12 +151,13 @@ class StartupLauncherTest(unittest.TestCase):
                 home = Path(name)
                 (home / 'config').mkdir()
                 child = Mock(pid=42)
-                with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)), \
+                with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
                         patch.object(launcher, 'read_messages', return_value=(row for row in [reply])), \
                         patch.object(launcher.os, 'getpgid', return_value=group), \
                         patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel:
                     with self.assertRaises(launcher.Hold):
-                        launcher.app_server_startup(Path('/fixture/app-server'), home)
+                        launcher.app_server_startup(Path('/fixture/app-server'), home, strict_config=True)
+                    spawn.assert_called_once()
                     self.assertLessEqual(send.call_count, 1)
                     cancel.assert_not_called()
 
@@ -181,25 +195,34 @@ class StartupLauncherTest(unittest.TestCase):
                 with self.assertRaises(launcher.Hold):
                     launcher.stage_pinned_executable(str(source), stage, pin)
 
-    def test_app_server_reports_only_no_model_startup_after_cleanup(self):
+    def test_app_server_reports_no_model_startup_scopes_after_cleanup(self):
         def stage(_source, root, pin):
             roots.add(root)
             self.assertEqual(root.stat().st_mode & 0o777, 0o700)
             return root / pin[0]
 
-        roots = set()
-        with patch.object(launcher, 'stage_pinned_executable', side_effect=stage), \
-                patch.object(launcher, 'verify_app_server_signer'), \
-                patch.object(launcher, 'verify_app_server_fence'), \
-                patch.object(launcher, 'app_server_startup'), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(launcher.verify_app_server_startup('/fixture/app-server', '/fixture/node'), 0)
-        receipt = json.loads(output.getvalue())
-        self.assertEqual(receipt['scope'], 'STARTUP_ONLY')
-        self.assertEqual(receipt['inference_requests'], 0)
-        self.assertIs(receipt['live_launch_permitted'], False)
-        self.assertIs(receipt['credential_file_absent'], True)
-        self.assertEqual(len(roots), 1)
-        self.assertFalse(next(iter(roots)).exists())
+        for flag, strict_config, scope in [
+            ('--app-server-startup', False, 'STARTUP_ONLY'),
+            ('--app-server-strict-startup', True, 'STRICT_STARTUP_ONLY'),
+        ]:
+            roots = set()
+            with self.subTest(flag=flag), \
+                    patch.object(launcher.sys, 'platform', 'darwin'), \
+                    patch.object(launcher.platform, 'machine', return_value='arm64'), \
+                    patch.object(launcher, 'stage_pinned_executable', side_effect=stage), \
+                    patch.object(launcher, 'verify_app_server_signer'), \
+                    patch.object(launcher, 'verify_app_server_fence'), \
+                    patch.object(launcher, 'app_server_startup') as launch, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(launcher.main([flag, '/fixture/app-server', '/fixture/node']), 0)
+            self.assertEqual(launch.call_args.kwargs, {'strict_config': strict_config})
+            receipt = json.loads(output.getvalue())
+            self.assertEqual(receipt['scope'], scope)
+            self.assertEqual(receipt['inference_requests'], 0)
+            self.assertIs(receipt['live_launch_permitted'], False)
+            self.assertIs(receipt['credential_file_absent'], True)
+            self.assertEqual(len(roots), 1)
+            self.assertFalse(next(iter(roots)).exists())
 
     def test_existence_probe_never_signals_an_owned_group(self):
         with patch.object(launcher.os, 'killpg', side_effect=ProcessLookupError) as probe:
