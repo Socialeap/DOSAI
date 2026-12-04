@@ -398,12 +398,13 @@ def require_group_absent(group):
     raise Hold('The startup session still has a process group.')
 
 
-def app_server_startup(binary, home):
+def app_server_startup(binary, home, *, strict_config=False):
     if any((home / 'config').iterdir()):
         raise Hold('The startup proof requires empty app-server configuration.')
     request = {'id': 1, 'method': 'initialize',
                'params': {'clientInfo': {'name': 'dosai-private-beta', 'version': '0.1.0'}}}
-    with scoped_process(binary, 'codex', home, APP_SERVER_ARGS,
+    args = ['--strict-config', *APP_SERVER_ARGS] if strict_config else APP_SERVER_ARGS
+    with scoped_process(binary, 'codex', home, args,
                         profile=app_server_profile, own_session=True) as child:
         if os.getpgid(child.pid) != child.pid:
             raise Hold('The startup process does not own a distinct process group.')
@@ -419,7 +420,7 @@ def app_server_startup(binary, home):
         require_group_absent(child.pid)
 
 
-def verify_app_server_startup(binary, node):
+def verify_app_server_startup(binary, node, *, strict_config=False):
     with tempfile.TemporaryDirectory(prefix='dosai-app-server-startup-', dir=PILOT) as folder:
         root = Path(folder)
         private_directory(root)
@@ -428,11 +429,12 @@ def verify_app_server_startup(binary, node):
         canary = stage_pinned_executable(node, root, PINS[2])
         verify_app_server_signer(app_server)
         verify_app_server_fence(canary, root)
-        app_server_startup(app_server, root / 'codex')
+        app_server_startup(app_server, root / 'codex', strict_config=strict_config)
         if os.path.lexists(root / 'codex/config/auth.json'):
             raise Hold('The startup proof unexpectedly created a credential file.')
     print(json.dumps({
-        'status': 'PASS', 'scope': 'STARTUP_ONLY', 'executable_sha256': APP_SERVER_PIN[2],
+        'status': 'PASS', 'scope': 'STRICT_STARTUP_ONLY' if strict_config else 'STARTUP_ONLY',
+        'executable_sha256': APP_SERVER_PIN[2],
         'signature_verified': True, 'fence_canaries_denied': True,
         'stdio_initialized': True, 'direct_child_reaped': True, 'process_group_absent': True,
         'credential_file_absent': True, 'temporary_profile_removed': True,
@@ -475,8 +477,10 @@ def main(args):
         return verify(Path(args[1]), binaries, rehearsal=False)
     if len(args) == 3 and args[0] == '--app-server-startup':
         return verify_app_server_startup(*args[1:])
+    if len(args) == 3 and args[0] == '--app-server-strict-startup':
+        return verify_app_server_startup(*args[1:], strict_config=True)
     raise Hold('Use --prepare, --rehearse CODEX CLAUDE NODE, --check PROFILE CODEX CLAUDE NODE, '
-               'or --app-server-startup APP_SERVER NODE.')
+               '--app-server-startup APP_SERVER NODE, or --app-server-strict-startup APP_SERVER NODE.')
 
 
 if __name__ == '__main__':
