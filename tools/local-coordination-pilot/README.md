@@ -213,6 +213,22 @@ empty provider profiles and only `initialize`, `initialized`,
 `configRequirements/read` and empty `thread/start` requests. Read only
 the expected approval constraint and effective thread settings.
 
+Use this credential-free control before installation and after removal,
+with the pinned binary paths from the startup proof. It checks for
+system policy files and forced preference markers before and after the run.
+It returns `NO_MANAGED_POLICY_BASELINE` only when the empty thread reads
+back the requested setting and the owned process and temporary profile
+have been cleaned up.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tools/local-coordination-pilot/startup-only-launcher.py \
+  --app-server-policy-baseline "$app_server_binary" "$node_binary"
+```
+
+Verify the test profile's absence in the disposable login separately.
+The control holds while a forced policy is active.
+
 | Stage | Required observation |
 | --- | --- |
 | Before installation | Fixture identity absent, forced key absent and no approval constraint. An empty read-only ephemeral thread requested with `on-request` reads back that policy. Stop on existing managed policy or a profile identity collision. |

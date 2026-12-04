@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -223,6 +224,124 @@ class StartupLauncherTest(unittest.TestCase):
             self.assertIs(receipt['credential_file_absent'], True)
             self.assertEqual(len(roots), 1)
             self.assertFalse(next(iter(roots)).exists())
+
+    def test_policy_baseline_uses_only_the_fixed_no_inference_exchange(self):
+        child = Mock(pid=42)
+        child.wait.return_value = 0
+        with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
+                patch.object(launcher.os, 'getpgid', return_value=42), \
+                patch.object(launcher, 'read_messages', return_value=(frame for frame in self.policy_frames())), \
+                patch.object(launcher, 'send') as send, patch.object(launcher, 'terminate_ready') as terminate, \
+                patch.object(launcher, 'require_group_absent') as absent:
+            launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
+        messages = [call.args[1] for call in send.call_args_list]
+        self.assertEqual([message['method'] for message in messages],
+                         ['initialize', 'initialized', 'configRequirements/read', 'thread/start'])
+        self.assertEqual(messages[-1]['params'], {
+            'model': 'gpt-6.2-sol', 'modelProvider': 'openai_chatgpt_plan',
+            'ephemeral': True, 'approvalPolicy': 'on-request', 'sandbox': 'read-only', 'environments': [],
+        })
+        self.assertEqual(spawn.call_args.args[3], ['--strict-config', *launcher.APP_SERVER_ARGS])
+        self.assertIs(spawn.call_args.kwargs['profile'], launcher.app_server_policy_probe_profile)
+        self.assertIs(spawn.call_args.kwargs['own_session'], True)
+        terminate.assert_called_once_with(child, Path('/fixture/app-server'))
+        child.wait.assert_called_once_with(timeout=3)
+        absent.assert_called_once_with(42)
+
+    def policy_frames(self):
+        return [
+            {'id': 1, 'result': {'userAgent': 'fixture'}},
+            {'method': 'remoteControl/status/changed', 'params': {'status': 'disabled'}},
+            {'id': 2, 'result': {'requirements': None}},
+            {'id': 3, 'result': {
+                'thread': {'id': 'fixture-thread', 'ephemeral': True, 'path': None,
+                           'modelProvider': 'openai_chatgpt_plan'},
+                'modelProvider': 'openai_chatgpt_plan', 'model': 'gpt-6.2-sol',
+                'approvalPolicy': 'on-request', 'sandbox': {'type': 'readOnly', 'networkAccess': False},
+                'instructionSources': [],
+            }},
+        ]
+
+    def test_policy_baseline_holds_on_constraints_unsafe_events_or_changed_thread(self):
+        for index, frame, sent in [
+            (1, {'method': 'configWarning', 'params': {}}, 3),
+            (1, {'method': 'remoteControl/status/changed', 'params': {'status': 'connected'}}, 3),
+            (2, {'id': 2, 'result': {}}, 3),
+            (2, {'id': 2, 'result': {'requirements': {'allowedApprovalPolicies': ['never']}}}, 3),
+            (3, {'id': 3, 'result': {}, 'error': {'code': -32600}}, 4),
+            (3, {'id': 3, 'method': 'item/tool/requestUserInput', 'params': {}}, 4),
+            (3, {'id': 3, 'result': {**self.policy_frames()[3]['result'], 'approvalPolicy': 'never'}}, 4),
+            (3, {'id': 3, 'result': {**self.policy_frames()[3]['result'],
+                                    'sandbox': {'type': 'readOnly', 'networkAccess': True}}}, 4),
+        ]:
+            with self.subTest(frame=frame):
+                frames = self.policy_frames()
+                frames[index] = frame
+                with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(Mock(pid=42))), \
+                        patch.object(launcher.os, 'getpgid', return_value=42), \
+                        patch.object(launcher, 'read_messages', return_value=(row for row in frames)), \
+                        patch.object(launcher, 'send') as send, patch.object(launcher, 'terminate_ready') as terminate:
+                    with self.assertRaises(launcher.Hold):
+                        launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
+                    self.assertEqual(send.call_count, sent)
+                    terminate.assert_not_called()
+
+    def test_policy_presence_or_drift_suppresses_the_baseline_receipt(self):
+        binary, home = Path('/fixture/bin'), Path('/fixture/home')
+        for observations, launches in [([launcher.Hold('Managed policy present')], 0),
+                                       ([None, launcher.Hold('Managed policy changed')], 1)]:
+            with self.subTest(launches=launches), \
+                    patch.object(launcher, 'require_no_managed_codex_policy', side_effect=observations), \
+                    patch.object(launcher, 'staged_app_server', return_value=contextlib.nullcontext((binary, home))) as stage, \
+                    patch.object(launcher, 'app_server_policy_baseline') as probe, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaises(launcher.Hold):
+                    launcher.verify_app_server_policy_baseline('/fixture/bin', '/fixture/node')
+                self.assertEqual(stage.call_count, launches)
+                self.assertEqual(probe.call_count, launches)
+                self.assertEqual(output.getvalue(), '')
+
+    def test_policy_baseline_holds_on_buffered_or_late_output(self):
+        warning = b'{"method":"configWarning","params":{}}\n'
+        request = b'{"id":9,"method":"item/tool/requestUserInput","params":{}}\n'
+        for buffered, late in [(warning, b''), (b'', warning), (b'', request), (b'', b'{"id":9'), (b'', None)]:
+            with self.subTest(buffered=buffered, late=late):
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, 'rb') as stdout, os.fdopen(write_fd, 'wb') as writer:
+                    writer.write(b''.join(json.dumps(frame).encode() + b'\n' for frame in self.policy_frames()))
+                    writer.write(buffered)
+                    writer.flush()
+                    child = Mock(pid=42, stdout=stdout)
+                    child.wait.return_value = 0
+
+                    def shutdown(*_args):
+                        if late is not None:
+                            writer.write(late)
+                            writer.close()
+
+                    with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)), \
+                            patch.object(launcher.os, 'getpgid', return_value=42), \
+                            patch.object(launcher, 'send'), patch.object(launcher, 'terminate_ready', side_effect=shutdown), \
+                            patch.object(launcher, 'STARTUP_SECONDS', 0.25), \
+                            patch.object(launcher, 'require_group_absent') as absent:
+                        expected = 'timed out' if late is None else 'Unexpected App Server output|Incomplete startup reply'
+                        with self.assertRaisesRegex(launcher.Hold, expected):
+                            launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
+                        child.wait.assert_not_called()
+                        absent.assert_not_called()
+
+    def test_policy_probe_ipc_is_scoped_to_the_disposable_baseline(self):
+        binary, home = Path('/fixture/bin'), Path('/fixture/home')
+        baseline = launcher.app_server_profile(binary, home)
+        self.assertNotIn('cfprefsd', baseline)
+        self.assertEqual(launcher.app_server_policy_probe_profile(binary, home).splitlines()[len(baseline.splitlines()):], [
+            '(allow mach-lookup',
+            '  (global-name "com.apple.cfprefsd.agent")',
+            '  (global-name "com.apple.cfprefsd.daemon"))',
+            '(allow ipc-posix-shm-read-data (ipc-posix-name-prefix "apple.cfprefs."))',
+            '(deny user-preference-read)',
+            '(deny user-preference-write)',
+        ])
 
     def test_existence_probe_never_signals_an_owned_group(self):
         with patch.object(launcher.os, 'killpg', side_effect=ProcessLookupError) as probe:
