@@ -33,6 +33,7 @@ APP_SERVER_PIN = ('codex-app-server-aarch64-apple-darwin', 236747952,
                   'b6d4ae3a01f5a044d80deba107b27e995944d012a8132cee8a4f3e05c2fd2448')
 APP_SERVER_SIGNER = '=anchor apple generic and identifier "codex-app-server" and certificate leaf[subject.OU] = "2DC432GLL2"'
 APP_SERVER_PROVIDER = 'openai_chatgpt_plan'
+APP_SERVER_MODEL = 'gpt-6.2-sol'
 APP_SERVER_ARGS = ['--listen', 'stdio://',
                    '-c', f'model_provider="{APP_SERVER_PROVIDER}"',
                    '-c', f'model_providers.{APP_SERVER_PROVIDER}.name="ChatGPT plan"',
@@ -161,6 +162,16 @@ def app_server_profile(binary, home):
   (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write* (subpath {directory}) (literal "/dev/null"))
 (allow signal (target self))'''
+
+
+def app_server_policy_probe_profile(binary, home):
+    return app_server_profile(binary, home) + '''
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.agent")
+  (global-name "com.apple.cfprefsd.daemon"))
+(allow ipc-posix-shm-read-data (ipc-posix-name-prefix "apple.cfprefs."))
+(deny user-preference-read)
+(deny user-preference-write)'''
 
 
 @contextmanager
@@ -371,7 +382,7 @@ def verify_app_server_signer(binary):
         raise Hold('The App Server executable signature was rejected.')
 
 
-def verify_app_server_fence(node, root):
+def verify_app_server_fence(node, root, *, profile=app_server_profile):
     home = root / 'codex'
     sibling = root / 'outside'
     sibling.write_text('synthetic')
@@ -384,7 +395,7 @@ if (fs.readFileSync(marker, 'utf8') !== 'synthetic') throw new Error('Private pr
 fs.unlinkSync(marker);
 """
     with scoped_process(node, 'codex', home, ['-e', script, '1', str(sibling)],
-                        profile=app_server_profile, own_session=True) as child:
+                        profile=profile, own_session=True) as child:
         if child.wait(timeout=5) != 0:
             raise Hold('The App Server fence did not deny every canary.')
         require_group_absent(child.pid)
@@ -420,7 +431,8 @@ def app_server_startup(binary, home, *, strict_config=False):
         require_group_absent(child.pid)
 
 
-def verify_app_server_startup(binary, node, *, strict_config=False):
+@contextmanager
+def staged_app_server(binary, node, profile):
     with tempfile.TemporaryDirectory(prefix='dosai-app-server-startup-', dir=PILOT) as folder:
         root = Path(folder)
         private_directory(root)
@@ -428,10 +440,15 @@ def verify_app_server_startup(binary, node, *, strict_config=False):
         app_server = stage_pinned_executable(binary, root, APP_SERVER_PIN)
         canary = stage_pinned_executable(node, root, PINS[2])
         verify_app_server_signer(app_server)
-        verify_app_server_fence(canary, root)
-        app_server_startup(app_server, root / 'codex', strict_config=strict_config)
+        verify_app_server_fence(canary, root, profile=profile)
+        yield app_server, root / 'codex'
         if os.path.lexists(root / 'codex/config/auth.json'):
             raise Hold('The startup proof unexpectedly created a credential file.')
+
+
+def verify_app_server_startup(binary, node, *, strict_config=False):
+    with staged_app_server(binary, node, app_server_profile) as (app_server, home):
+        app_server_startup(app_server, home, strict_config=strict_config)
     print(json.dumps({
         'status': 'PASS', 'scope': 'STRICT_STARTUP_ONLY' if strict_config else 'STARTUP_ONLY',
         'executable_sha256': APP_SERVER_PIN[2],
@@ -439,6 +456,111 @@ def verify_app_server_startup(binary, node, *, strict_config=False):
         'stdio_initialized': True, 'direct_child_reaped': True, 'process_group_absent': True,
         'credential_file_absent': True, 'temporary_profile_removed': True,
         'inference_requests': 0, 'live_launch_permitted': False,
+    }))
+    return 0
+
+
+def require_no_managed_codex_policy():
+    # Check only presence and forced-state metadata. Never copy a preference value.
+    for name in ('managed_config.toml', 'requirements.toml'):
+        try:
+            (Path('/private/etc/codex') / name).lstat()
+        except FileNotFoundError:
+            continue
+        raise Hold('A system Codex policy is present.')
+    core = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    core.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    core.CFStringCreateWithCString.restype = ctypes.c_void_p
+    core.CFRelease.argtypes = [ctypes.c_void_p]
+    core.CFRelease.restype = None
+    core.CFPreferencesAppSynchronize.argtypes = [ctypes.c_void_p]
+    core.CFPreferencesAppSynchronize.restype = ctypes.c_ubyte
+    core.CFPreferencesAppValueIsForced.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    core.CFPreferencesAppValueIsForced.restype = ctypes.c_ubyte
+
+    @contextmanager
+    def cfstring(value):
+        pointer = core.CFStringCreateWithCString(None, value, 0x08000100)
+        if not pointer:
+            raise Hold('Managed policy metadata could not be checked.')
+        try:
+            yield pointer
+        finally:
+            core.CFRelease(pointer)
+
+    with cfstring(b'com.openai.codex') as domain:
+        if not core.CFPreferencesAppSynchronize(domain):
+            raise Hold('Managed policy metadata could not be synchronized.')
+        for name in (b'config_toml_base64', b'requirements_toml_base64'):
+            with cfstring(name) as key:
+                if core.CFPreferencesAppValueIsForced(key, domain):
+                    raise Hold('An administrator-managed Codex preference is present.')
+
+
+def policy_probe_reply(replies, request_id, *, allow_disabled_remote_notice=False):
+    reply = next(replies, None)
+    if (allow_disabled_remote_notice and isinstance(reply, dict) and 'id' not in reply and
+            'error' not in reply and 'result' not in reply and
+            reply.get('jsonrpc', '2.0') == '2.0' and
+            reply.get('method') == 'remoteControl/status/changed' and
+            isinstance(reply.get('params'), dict) and reply['params'].get('status') == 'disabled'):
+        reply = next(replies, None)
+    if (not isinstance(reply, dict) or type(reply.get('id')) is not int or reply['id'] != request_id or
+            'method' in reply or 'error' in reply or not isinstance(reply.get('result'), dict) or
+            reply.get('jsonrpc', '2.0') != '2.0'):
+        raise Hold('Unexpected App Server policy probe reply.')
+    return reply['result']
+
+
+def app_server_policy_baseline(binary, home):
+    with scoped_process(binary, 'codex', home, ['--strict-config', *APP_SERVER_ARGS],
+                        profile=app_server_policy_probe_profile, own_session=True) as child:
+        if os.getpgid(child.pid) != child.pid:
+            raise Hold('The policy probe does not own a distinct process group.')
+        with closing(read_messages(child, lines=True)) as replies:
+            send(child, {'id': 1, 'method': 'initialize', 'params': {
+                'clientInfo': {'name': 'dosai-private-beta', 'version': '0.1.0'},
+                'capabilities': {'experimentalApi': True, 'optOutNotificationMethods': ['thread/started']},
+            }})
+            initialized = policy_probe_reply(replies, 1)
+            if not isinstance(initialized.get('userAgent'), str) or not initialized['userAgent']:
+                raise Hold('App Server policy probe initialization was rejected.')
+            send(child, {'method': 'initialized'})
+            send(child, {'id': 2, 'method': 'configRequirements/read'})
+            requirements = policy_probe_reply(replies, 2, allow_disabled_remote_notice=True)
+            if 'requirements' not in requirements or requirements['requirements'] is not None:
+                raise Hold('The App Server did not report an empty requirements baseline.')
+            send(child, {'id': 3, 'method': 'thread/start', 'params': {
+                'model': APP_SERVER_MODEL, 'modelProvider': APP_SERVER_PROVIDER, 'ephemeral': True,
+                'approvalPolicy': 'on-request', 'sandbox': 'read-only', 'environments': [],
+            }})
+            result = policy_probe_reply(replies, 3)
+            thread = result.get('thread')
+            sandbox = result.get('sandbox')
+            if (not isinstance(thread, dict) or thread.get('ephemeral') is not True or
+                    'path' not in thread or thread['path'] is not None or
+                    not isinstance(thread.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', thread['id']) or
+                    thread.get('modelProvider') != APP_SERVER_PROVIDER or
+                    result.get('modelProvider') != APP_SERVER_PROVIDER or result.get('model') != APP_SERVER_MODEL or
+                    result.get('approvalPolicy') != 'on-request' or not isinstance(sandbox, dict) or
+                    sandbox.get('type') != 'readOnly' or sandbox.get('networkAccess') is not False or
+                    result.get('instructionSources') != []):
+                raise Hold('The empty App Server control thread did not match.')
+        cancel_ready(child, binary, (0, -signal.SIGTERM))
+        require_group_absent(child.pid)
+
+
+def verify_app_server_policy_baseline(binary, node):
+    require_no_managed_codex_policy()
+    with staged_app_server(binary, node, app_server_policy_probe_profile) as (app_server, home):
+        app_server_policy_baseline(app_server, home)
+    require_no_managed_codex_policy()
+    print(json.dumps({
+        'status': 'PASS', 'scope': 'NO_MANAGED_POLICY_BASELINE',
+        'executable_sha256': APP_SERVER_PIN[2], 'requirements_absent': True,
+        'control_thread': 'APPLIED_ON_REQUEST', 'fence_canaries_denied': True,
+        'process_group_absent': True, 'credential_file_absent': True,
+        'temporary_profile_removed': True, 'inference_requests': 0, 'live_launch_permitted': False,
     }))
     return 0
 
@@ -479,8 +601,11 @@ def main(args):
         return verify_app_server_startup(*args[1:])
     if len(args) == 3 and args[0] == '--app-server-strict-startup':
         return verify_app_server_startup(*args[1:], strict_config=True)
+    if len(args) == 3 and args[0] == '--app-server-policy-baseline':
+        return verify_app_server_policy_baseline(*args[1:])
     raise Hold('Use --prepare, --rehearse CODEX CLAUDE NODE, --check PROFILE CODEX CLAUDE NODE, '
-               '--app-server-startup APP_SERVER NODE, or --app-server-strict-startup APP_SERVER NODE.')
+               '--app-server-startup APP_SERVER NODE, --app-server-strict-startup APP_SERVER NODE, '
+               'or --app-server-policy-baseline APP_SERVER NODE.')
 
 
 if __name__ == '__main__':
