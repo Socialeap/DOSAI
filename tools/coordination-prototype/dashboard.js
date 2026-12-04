@@ -111,7 +111,7 @@
     run.disabled = saved.active || ['complete', 'stopped'].includes(saved.phase);
     if (managed) {
       document.body.dataset.reviewMode = 'managed';
-      byId('mode').textContent = 'Offline managed review';
+      byId('mode').textContent = saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = 'Run review';
       run.disabled = saved.active || saved.phase !== 'idle';
       stop.disabled = !saved.active && saved.phase !== 'running';

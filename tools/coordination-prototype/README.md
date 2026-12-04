@@ -56,6 +56,25 @@ accounts with included allowance and paid fallback disabled. Require fresh
 local approval of that exact live plan. The native-builder and private-beta
 release gates apply independently. See the [pilot contract](../local-coordination-pilot/README.md).
 
+### Codex → Hydrogen offline review
+
+From the repository root, open a dedicated Hydrogen review project.
+
+```sh
+mkdir -p evidence
+review_dir=$(mktemp -d "$PWD/evidence/hydrogen-review.XXXXXXXX")
+"$HOME/.local/bin/codex-heavy" "$PWD/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" \
+  "$PWD/tools/coordination-prototype/local-app.mjs" --hydrogen-review "$review_dir"
+```
+
+Choose **Run review** and approve the single offline review in the native
+dialog. The two nodes show Codex assigning the task and Hydrogen returning
+progress and a finding. The checklist saves the result in
+`antigravity-review.sqlite`. Relaunch with the same directory to read it back.
+**Stop session** rejects late replies. The automated test holds the reviewer
+reply so Stop can be tested reliably. This mode uses only stand-ins and
+requires zero provider spend. Live use remains separately gated.
+
 ## Scope of the first real-agent pilot
 
 Use one synthetic project and two confirmed local executor sessions first. Both Codex and Claude Code document local stdio MCP support. That establishes a candidate transport. The pilot still needs to prove identity binding, update delivery from each actual executor, catch-up after a restart, and automatic task pickup in an already-running session. A project path or model-supplied role field cannot grant write authority. Keep the interface limited to reading the shared record, assigning a fixture task as the lead, and saving status or completion as its assignee. Review the adapter contract before configuring either client, then add the third agent after the two-agent path passes. [Codex MCP](https://developers.openai.com/codex/mcp) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)

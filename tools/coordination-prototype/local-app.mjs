@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openProject } from './project-store.mjs';
 import { projectDemo } from './project-demo.mjs';
-import { createManagedReview } from '../local-coordination-pilot/managed-review.mjs';
+import { createAntigravityFixtureReview, createManagedReview } from '../local-coordination-pilot/managed-review.mjs';
 
 const channels = {
   view: 'coordination:view', run: 'coordination:run', stop: 'coordination:stop', update: 'coordination:update',
@@ -29,18 +29,20 @@ function privatePath(path, directory) {
 
 async function start() {
   const args = process.argv.slice(2);
-  const managed = args[0] === '--managed-review';
+  const hydrogen = args[0] === '--hydrogen-review';
+  const managed = hydrogen || args[0] === '--managed-review';
+  const mode = hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
   const [root, ...extra] = managed ? args.slice(1) : args;
   if (!root || !isAbsolute(root) || extra.length) throw new Error('One absolute project directory is required.');
   privatePath(root, true);
-  const database = join(root, managed ? 'managed-review.sqlite' : 'coordination-project.sqlite');
+  const database = join(root, managed ? `${mode}.sqlite` : 'coordination-project.sqlite');
   try {
     closeSync(openSync(database, 'wx', 0o600));
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
   privatePath(database, false);
-  project = openProject(database, { mode: managed ? 'managed-review' : 'demo' });
+  project = openProject(database, { mode });
 
   profile = mkdtempSync(join(tmpdir(), 'dosai-coordination-profile-'));
   app.setName('DOSAI Coordination');
@@ -82,18 +84,21 @@ async function start() {
       lastPublished = version;
     }
   }
-  const controller = managed ? createManagedReview(project, publish, {
-    async confirm(_plan, digest, signal) {
-      const decision = await dialog.showMessageBox(window, {
-        type: 'question', title: 'Approve DOSAI review',
-        message: 'Allow one offline review?',
-        detail: 'GPT Codex and Claude Code stand-ins will exchange a synthetic review in this project. ' +
-          'This runs locally and costs $0.\n\nPlan ' + digest.slice(0, 12),
-        buttons: ['Cancel', 'Run review'], defaultId: 0, cancelId: 0, signal,
-      });
-      return decision.response === 1;
-    },
-  }) : projectDemo(project, publish);
+  async function confirm(_plan, digest, signal) {
+    const reviewer = hydrogen ? 'Antigravity Hydrogen' : 'Claude Code';
+    const decision = await dialog.showMessageBox(window, {
+      type: 'question', title: 'Approve DOSAI review',
+      message: 'Allow one offline review?',
+      detail: `GPT Codex and ${reviewer} stand-ins will exchange a synthetic review in this project. ` +
+        'This runs locally and costs $0.\n\nPlan ' + digest.slice(0, 12),
+      buttons: ['Cancel', 'Run review'], defaultId: 0, cancelId: 0, signal,
+    });
+    return decision.response === 1;
+  }
+  const controller = hydrogen ? createAntigravityFixtureReview(project, publish, {
+    confirm,
+    sdkFixture: () => Buffer.from('{"finding":"missing_validation"}'),
+  }) : managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
   if (managed) stopManagedReview = controller.shutdown;
 
   function handle(channel, count, action) {
