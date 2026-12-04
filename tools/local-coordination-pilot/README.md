@@ -189,6 +189,44 @@ provider spend evidence and fresh local approval.
 [Apple preferences sandbox observations](https://github.com/microsoft/mxc/issues/1802) ·
 [Pinned Codex managed-preferences loader](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/loader/macos.rs)
 
+#### Forced policy rehearsal fixture
+
+The fixture emits a removable, user-scoped Mac test profile. Its one forced
+value is `allowed_approval_policies = ["never"]` in
+`com.openai.codex:requirements_toml_base64`. This constrains the vendor
+thread setting during an empty-thread test. DOSAI approval remains required
+for live work.
+[Apple managed preferences](https://developer.apple.com/documentation/devicemanagement/managedpreferences) ·
+[Codex managed configuration](https://learn.chatgpt.com/docs/enterprise/managed-configuration)
+
+Run the offline checks and emit the unsigned fixture bytes for review.
+
+```sh
+/usr/bin/python3 -I -B tests/fixtures/coordination/m4-managed-policy-fixture-test.py
+/usr/bin/python3 -I -B tools/local-coordination-pilot/m4-managed-policy-fixture.py --emit-profile
+```
+
+The physical rehearsal needs separate authorization for the exact profile
+and an isolated, disposable Mac login. Use the same pinned App Server and
+reviewed network-denied launch context throughout. Use strict configuration,
+empty provider profiles and only `initialize`, `initialized`,
+`configRequirements/read` and empty `thread/start` requests. Read only
+the expected approval constraint and effective thread settings.
+
+| Stage | Required observation |
+| --- | --- |
+| Before installation | Fixture identity absent, forced key absent and no approval constraint. An empty read-only ephemeral thread requested with `on-request` reads back that policy. Stop on existing managed policy or a profile identity collision. |
+| While installed | Exact user-scoped payload readback and forced-key marker. The App Server reports `allowedApprovalPolicies` as `["never"]`. An empty thread requested with `never` reads back that policy. With the same settings and a request for `on-request`, require a rejection attributable to the managed constraint or effective readback of `never`. An unrelated error is a hold. |
+| After removal | The exact test profile and forced marker are absent. A fresh strict App Server reports the original approval state and the empty `on-request` control works again. Confirm the original sandbox canaries, absence of owned process groups and temporary profiles, and zero provider requests. |
+
+If a check fails after installation, stop the owned process and remove only
+the reviewed fixture. Verify removal before releasing the test context, and
+hold on uncertain cleanup. The fixture validator checks synthetic observations
+only. Collect and review the actual macOS and App Server observations before
+relying on the result. Sign-in, $0 evidence and local approval follow the
+physical proof.
+[Pinned App Server configuration protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/config.rs)
+
 ## DOSAI-managed review
 
 The [local dashboard](../coordination-prototype/README.md#run-one-managed-review-offline)
