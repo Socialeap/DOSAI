@@ -158,6 +158,37 @@ Even a `STRICT_STARTUP_ONLY` receipt leaves the effective thread settings,
 signed-in credential boundary, provider egress, spend verification, and local
 approval to be checked separately.
 
+#### M4 managed-policy qualification
+
+A disposable M4 probe qualified a candidate launch profile without changing
+the launcher policy. The profile used global lookups for
+`com.apple.cfprefsd.agent` and `com.apple.cfprefsd.daemon`, plus
+`ipc-posix-shm-read-data` limited to the `apple.cfprefs.` namespace.
+It explicitly denied ordinary preference reads and writes. The baseline,
+either lookup alone with shared-memory access, and both lookups with only
+shared-memory metadata access failed to synchronize a synthetic domain.
+The candidate with both lookups and data reads succeeded.
+
+The candidate denied the outside file, subprocess and loopback canaries.
+Policy queries reported denial for a Keychain service lookup and for synthetic
+preference reads and writes. Apple's preferences client could read a known
+value from a disposable file in the control and was denied that same read
+under the candidate. The fixture file was unchanged.
+
+The signed pinned App Server passed strict startup and opened one empty
+ephemeral thread under the candidate. Readback confirmed the requested
+provider and model, read-only sandbox, disabled network access, no approval
+prompts and no instruction sources. The supervisor reaped the App Server and
+removed the temporary profile. The probe sent zero model requests.
+
+This result covers an empty profile on the tested M4. Qualification of the
+candidate for signed-in use requires review of the shared-memory boundary,
+evidence that a forced test policy is honored in an isolated context, and
+credential isolation and cleanup checks. Live admission requires verified
+provider spend evidence and fresh local approval.
+[Apple preferences sandbox observations](https://github.com/microsoft/mxc/issues/1802) ·
+[Pinned Codex managed-preferences loader](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/loader/macos.rs)
+
 ## DOSAI-managed review
 
 The [local dashboard](../coordination-prototype/README.md#run-one-managed-review-offline)
