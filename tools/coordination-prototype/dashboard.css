@@ -161,6 +161,7 @@ select {
 [data-review-mode="managed"] .node[data-role="test"],
 [data-review-mode="managed"] .connection-test,
 [data-review-mode="managed"] #task-test { display: none; }
+[data-client-check="true"] .connection-review { visibility: hidden; }
 
 details {
   margin-top: 18px;

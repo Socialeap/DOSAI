@@ -75,6 +75,25 @@ progress and a finding. The checklist saves the result in
 reply so Stop can be tested reliably. This mode uses only stand-ins and
 requires zero provider spend. Live use remains separately gated.
 
+### Credential-free client startup check
+
+Use the same Electron command with `--client-check "$review_dir"` in place
+of the offline review flag. Use a private directory containing the pinned
+Apple Silicon `codex-app-server-aarch64-apple-darwin`, Node 24.18.0 `node`,
+and the verified `localharness` member of the Google Antigravity 0.1.24
+macOS ARM64 wheel. Verify the wheel SHA-256
+`9c359bfa7b752ad3417da1a455a114dca643d02bdea7281e8de8d0d0f44c9cca`
+before extracting that member.
+[Google SDK wheel provenance](https://pypi.org/project/google-antigravity/0.1.24/#provenance)
+
+**Check connections** asks for native approval of a startup-only check.
+The supervisor verifies both executable identities in separate empty profiles.
+Codex completes its strict stdio handshake. The Google harness waits for
+input while its SDK handshake is held. That handshake needs an independently
+reviewed loopback boundary. **Stop** closes the owned processes and checks
+their exit. The check also ends automatically after 12 seconds of readiness.
+This mode sends zero model requests and creates no project database.
+
 ## Scope of the first real-agent pilot
 
 Use one synthetic project and two confirmed local executor sessions first. Both Codex and Claude Code document local stdio MCP support. That establishes a candidate transport. The pilot still needs to prove identity binding, update delivery from each actual executor, catch-up after a restart, and automatic task pickup in an already-running session. A project path or model-supplied role field cannot grant write authority. Keep the interface limited to reading the shared record, assigning a fixture task as the lead, and saving status or completion as its assignee. Review the adapter contract before configuring either client, then add the third agent after the two-agent path passes. [Codex MCP](https://developers.openai.com/codex/mcp) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)

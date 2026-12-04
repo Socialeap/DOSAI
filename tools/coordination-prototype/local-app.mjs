@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openProject } from './project-store.mjs';
 import { projectDemo } from './project-demo.mjs';
+import { createClientStartupCheck } from './client-startup.mjs';
 import { createAntigravityFixtureReview, createManagedReview } from '../local-coordination-pilot/managed-review.mjs';
 
 const channels = {
@@ -29,20 +30,23 @@ function privatePath(path, directory) {
 
 async function start() {
   const args = process.argv.slice(2);
+  const clientCheck = args[0] === '--client-check';
   const hydrogen = args[0] === '--hydrogen-review';
-  const managed = hydrogen || args[0] === '--managed-review';
+  const managed = clientCheck || hydrogen || args[0] === '--managed-review';
   const mode = hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
   const [root, ...extra] = managed ? args.slice(1) : args;
   if (!root || !isAbsolute(root) || extra.length) throw new Error('One absolute project directory is required.');
   privatePath(root, true);
-  const database = join(root, managed ? `${mode}.sqlite` : 'coordination-project.sqlite');
-  try {
-    closeSync(openSync(database, 'wx', 0o600));
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
+  if (!clientCheck) {
+    const database = join(root, managed ? `${mode}.sqlite` : 'coordination-project.sqlite');
+    try {
+      closeSync(openSync(database, 'wx', 0o600));
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    privatePath(database, false);
+    project = openProject(database, { mode });
   }
-  privatePath(database, false);
-  project = openProject(database, { mode });
 
   profile = mkdtempSync(join(tmpdir(), 'dosai-coordination-profile-'));
   app.setName('DOSAI Coordination');
@@ -95,7 +99,18 @@ async function start() {
     });
     return decision.response === 1;
   }
-  const controller = hydrogen ? createAntigravityFixtureReview(project, publish, {
+  const controller = clientCheck ? createClientStartupCheck(root, publish, {
+    async confirm(signal) {
+      const decision = await dialog.showMessageBox(window, {
+        type: 'question', title: 'Approve DOSAI client check',
+        message: 'Check local client startup?',
+        detail: 'Start the pinned Codex App Server and Google harness with provider networking denied. ' +
+          'This check sends zero model requests.',
+        buttons: ['Cancel', 'Check startup'], defaultId: 0, cancelId: 0, signal,
+      });
+      return decision.response === 1;
+    },
+  }) : hydrogen ? createAntigravityFixtureReview(project, publish, {
     confirm,
     sdkFixture: () => Buffer.from('{"finding":"missing_validation"}'),
   }) : managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
