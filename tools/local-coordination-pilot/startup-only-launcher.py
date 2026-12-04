@@ -210,8 +210,8 @@ def read_json(data):
     return json.loads(data, object_pairs_hook=unique_json)
 
 
-def read_messages(process, *, lines, decode=read_json):
-    deadline = time.monotonic() + STARTUP_SECONDS
+def read_messages(process, *, lines, decode=read_json, timeout=None):
+    deadline = time.monotonic() + (STARTUP_SECONDS if timeout is None else timeout)
     pending = b''
     total = 0
     with selectors.DefaultSelector() as selector:
@@ -251,12 +251,18 @@ def codex_reply(replies, request_id):
     raise Hold('Codex startup metadata was rejected.')
 
 
-def terminate_ready(child, binary):
+def worker_path(child):
     proc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
     proc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
     proc.proc_pidpath.restype = ctypes.c_int
     path = ctypes.create_string_buffer(4096)
-    if proc.proc_pidpath(child.pid, path, len(path)) <= 0 or os.fsdecode(path.value) != str(binary):
+    if proc.proc_pidpath(child.pid, path, len(path)) <= 0:
+        return None
+    return os.fsdecode(path.value)
+
+
+def terminate_ready(child, binary):
+    if worker_path(child) != str(binary):
         raise Hold('The ready worker did not match the pinned executable.')
     if child.poll() is not None:
         raise Hold('Startup worker exited before cancellation.')

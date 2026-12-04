@@ -100,7 +100,8 @@
       return;
     }
     savedProject = saved;
-    managed = saved.mode === 'managed-review';
+    const clientCheck = saved.mode === 'client-check';
+    managed = clientCheck || saved.mode === 'managed-review';
     if (managed || saved.phase !== 'idle') roles = saved.roles;
     render({
       phase: saved.phase,
@@ -109,7 +110,21 @@
     });
     for (const node of nodes) node.role.disabled = managed || saved.phase !== 'idle';
     run.disabled = saved.active || ['complete', 'stopped'].includes(saved.phase);
-    if (managed) {
+    if (clientCheck) {
+      document.body.dataset.reviewMode = 'managed';
+      document.body.dataset.clientCheck = 'true';
+      byId('project-board').hidden = true;
+      byId('mode').textContent = 'Client startup check';
+      run.textContent = 'Check connections';
+      run.disabled = saved.active || saved.phase !== 'idle';
+      stop.textContent = 'Stop';
+      stop.disabled = !saved.active;
+      if (saved.notice) status.textContent = saved.notice;
+      if (saved.workersReady) {
+        byId('state-codex').textContent = 'Identity verified · stdio ready';
+        byId('state-carbon').textContent = 'Harness verified and stopped';
+      }
+    } else if (managed) {
       document.body.dataset.reviewMode = 'managed';
       byId('mode').textContent = saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = 'Run review';
