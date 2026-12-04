@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ spec.loader.exec_module(startup)
 # Extracted from Google's attested google-antigravity 0.1.24 macOS ARM64 wheel.
 HARNESS = ('localharness', 126012434,
            '0d8af6f390cea71a125b87bfecc51228bf9649e5a8e4f45116624f315e4c7fa3')
+STATUS_FD = 3
 
 
 def stop_requested(timeout=0):
@@ -56,6 +58,19 @@ def read_codex_startup(child, replies):
         raise startup.Hold('Expected an empty Codex requirements baseline.')
 
 
+def finish_worker(child, binary, replies):
+    startup.terminate_ready(child, binary)
+    for _ in replies:
+        raise startup.Hold('Unexpected worker shutdown output.')
+    startup.wait_for_cancellation(child, (0, -signal.SIGTERM))
+    startup.require_group_absent(child.pid)
+
+
+def report(status):
+    if os.write(STATUS_FD, status) != len(status):
+        raise startup.Hold('Incomplete supervisor status.')
+
+
 def run(sources):
     startup.private_directory(sources)
     with tempfile.TemporaryDirectory(prefix='dosai-client-startup-', dir=startup.PILOT) as folder:
@@ -88,26 +103,18 @@ def run(sources):
             replies = stack.enter_context(closing(startup.read_messages(app, lines=True, timeout=20)))
             read_codex_startup(app, replies)
             wait_for_worker(app, codex)
-            workers = [(app, codex, replies)]
-            # The Google SDK's first frame would start a WebSocket listener.
-            # Leave the harness waiting on its private stdin.
+            # Verify and reap the harness while its stdin is still empty. It
+            # can time out waiting for the WebSocket startup frame on its own.
             if not stop_requested():
-                harness = stack.enter_context(startup.scoped_process(
+                with startup.scoped_process(
                     google, 'codex', google_home, [], profile=startup.app_server_profile, own_session=True,
-                ))
-                harness_replies = stack.enter_context(closing(startup.read_messages(harness, lines=True)))
-                workers.append((harness, google, harness_replies))
-                wait_for_worker(harness, google)
+                ) as harness, closing(startup.read_messages(harness, lines=True)) as harness_replies:
+                    wait_for_worker(harness, google)
+                    finish_worker(harness, google, harness_replies)
                 if not stop_requested():
-                    print('CLIENTS_READY', flush=True)
+                    report(b'CLIENTS_READY\n')
                     stop_requested(12)
-            for worker, binary, _ in workers:
-                startup.terminate_ready(worker, binary)
-            for worker, _, output in workers:
-                for _ in output:
-                    raise startup.Hold('Unexpected worker shutdown output.')
-                startup.wait_for_cancellation(worker, (0, -signal.SIGTERM))
-                startup.require_group_absent(worker.pid)
+            finish_worker(app, codex, replies)
         if os.path.lexists(root / 'codex/config/auth.json'):
             raise startup.Hold('Unexpected credential file.')
 
@@ -120,9 +127,13 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) != 2 or sys.platform != 'darwin' or platform.machine() != 'arm64':
             raise startup.Hold('The startup check requires Apple silicon and a private input directory.')
+        mode = os.fstat(STATUS_FD).st_mode
+        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+            raise startup.Hold('A dedicated supervisor status channel is required.')
+        os.set_inheritable(STATUS_FD, False)
         signal.signal(signal.SIGTERM, interrupted)
         run(Path(sys.argv[1]))
-        print('CLIENTS_STOPPED', flush=True)
+        report(b'CLIENTS_STOPPED\n')
     except startup.Hold as error:
         print(f'HOLD. {error}', file=sys.stderr)
         sys.exit(2)

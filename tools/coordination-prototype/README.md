@@ -88,10 +88,11 @@ before extracting that member.
 
 **Check connections** asks for native approval of a startup-only check.
 The supervisor verifies both executable identities in separate empty profiles.
-Codex completes its strict stdio handshake. The Google harness waits for
-input while its SDK handshake is held. That handshake needs an independently
-reviewed loopback boundary. **Stop** closes the owned processes and checks
-their exit. The check also ends automatically after 12 seconds of readiness.
+Codex completes its strict stdio handshake. The supervisor verifies and
+reaps the Google harness with empty stdin. The SDK handshake needs an
+independently reviewed loopback boundary. **Stop** closes Codex and checks
+its exit. A dedicated supervisor pipe carries the sanitized status. The
+check also ends automatically after 12 seconds of readiness.
 This mode sends zero model requests and creates no project database.
 
 ## Scope of the first real-agent pilot

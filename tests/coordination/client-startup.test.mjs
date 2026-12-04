@@ -40,7 +40,7 @@ test('dashboard distinguishes Codex stdio from held Hydrogen handshake and waits
   nodes.get('run').trigger('click');
   const worker = await reached.promise;
   assert.equal(nodes.get('state-codex').textContent, 'Identity verified · stdio ready');
-  assert.equal(nodes.get('state-carbon').textContent, 'Harness verified · handshake held');
+  assert.equal(nodes.get('state-carbon').textContent, 'Harness verified and stopped');
   nodes.get('stop').trigger('click');
   assert.ok(worker.signal.aborted);
   worker.ready();

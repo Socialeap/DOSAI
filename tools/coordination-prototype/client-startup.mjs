@@ -11,17 +11,20 @@ function startClients(root, signal, onReady) {
   return new Promise(resolve => {
     const child = spawn('/usr/bin/python3', ['-I', '-B', supervisor, root], {
       cwd: root, env: { PATH: '/usr/bin:/bin' }, shell: false,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
     });
     let output = '';
     let sawReady = false;
     let invalid = false;
+    let statusEnded = false;
     const stop = () => child.stdin.end();
     const deadline = setTimeout(() => child.kill('SIGTERM'), 60_000);
     child.stdin.on('error', () => { invalid = true; });
-    child.stdout.on('error', () => { invalid = true; stop(); });
+    const status = child.stdio[3];
+    status.on('error', () => { invalid = true; stop(); });
+    status.once('end', () => { statusEnded = true; });
     child.on('error', () => { invalid = true; });
-    child.stdout.on('data', bytes => {
+    status.on('data', bytes => {
       if (invalid) return;
       if (bytes.length > ready.length + stopped.length - output.length) {
         invalid = true;
@@ -42,7 +45,7 @@ function startClients(root, signal, onReady) {
     child.once('close', (code, exitSignal) => {
       clearTimeout(deadline);
       signal.removeEventListener('abort', stop);
-      resolve(!invalid && code === 0 && exitSignal === null &&
+      resolve(!invalid && statusEnded && code === 0 && exitSignal === null &&
         (output === ready + stopped || (signal.aborted && output === stopped)));
     });
     signal.addEventListener('abort', stop, { once: true });

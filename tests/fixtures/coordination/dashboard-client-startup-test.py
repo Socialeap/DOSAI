@@ -1,6 +1,7 @@
 """Offline checks for the startup-only RPC and dashboard control channel."""
 
 import importlib.util
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import unittest
@@ -48,6 +49,23 @@ class DashboardStartupTest(unittest.TestCase):
                     check.stop_requested()
                 output_stream.close()
                 self.assertTrue(check.stop_requested())
+
+    def test_google_is_reaped_before_announcing_codex_readiness(self):
+        codex, google = Mock(), Mock()
+        milestones = []
+        launcher = check.startup
+        with patch.object(launcher, 'private_directory'), \
+                patch.object(launcher, 'stage_pinned_executable', side_effect=lambda _p, root, pin: root / pin[0]), \
+                patch.object(launcher, 'verify_app_server_signer'), patch.object(check.subprocess, 'run'), \
+                patch.object(launcher, 'require_no_managed_codex_policy'), \
+                patch.object(launcher, 'verify_app_server_fence'), patch.object(check, 'stop_requested', return_value=False), \
+                patch.object(launcher, 'scoped_process', side_effect=[nullcontext(codex), nullcontext(google)]), \
+                patch.object(launcher, 'read_messages', side_effect=lambda *_a, **_k: (item for item in [])), \
+                patch.object(check, 'read_codex_startup'), patch.object(check, 'wait_for_worker'), \
+                patch.object(check, 'finish_worker', side_effect=lambda child, *_: milestones.append(child)), \
+                patch.object(check, 'report', side_effect=milestones.append):
+            check.run(Path('/fixture'))
+        self.assertEqual(milestones, [google, b'CLIENTS_READY\n', codex])
 
 
 if __name__ == '__main__':
