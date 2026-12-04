@@ -108,6 +108,17 @@ class StartupLauncherTest(unittest.TestCase):
         with self.assertRaises(launcher.Hold):
             launcher.unique_json([('account', None), ('account', {})])
 
+    def test_app_server_bootstrap_allows_only_the_root_entry_and_page_size_query(self):
+        profile = launcher.app_server_profile(Path('/fixture/app-server'), Path('/fixture/home'))
+        rules = profile.splitlines()
+        self.assertIn('(deny default)', rules)
+        self.assertIn('(allow file-read-data (literal "/"))', rules)
+        self.assertNotIn('(subpath "/")', profile)
+        self.assertEqual(
+            [rule for rule in rules if rule.startswith('(allow sysctl')],
+            ['(allow sysctl-read (sysctl-name "hw.pagesize_compat"))'],
+        )
+
     def test_app_server_startup_only_uses_two_methods_and_checks_reaped_group(self):
         with tempfile.TemporaryDirectory(dir=launcher.PILOT) as name:
             home = Path(name)

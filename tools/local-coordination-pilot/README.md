@@ -107,6 +107,9 @@ canary into an owner-only temporary directory. It rechecks the measurements
 and verifies the App Server's Apple signature before execution. The proof
 requires an empty profile and passes a fixed environment without credentials.
 It uses the same default-deny policy for the canary and the App Server.
+The bootstrap rules allow opening the root directory itself for the macOS
+loader and reading the single `hw.pagesize_compat` value for Node's allocator.
+Files below the root directory still require their own allowlist rules.
 Before starting App Server, the canary must be denied an outside file read
 and write, a subprocess launch, and an outbound loopback connection. The
 probe opens no listener.

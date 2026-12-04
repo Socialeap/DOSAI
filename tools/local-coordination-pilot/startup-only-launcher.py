@@ -148,10 +148,14 @@ def sandbox_profile(binary, home):
 def app_server_profile(binary, home):
     target = json.dumps(str(binary))
     directory = json.dumps(str(home))
+    # dyld opens the root directory as a lookup anchor. Libc uses the
+    # compatibility page-size sysctl before the pinned Node canary runs.
     return f'''(version 1)
 (deny default)
 (allow process-exec (literal {target}))
 (allow file-read-metadata)
+(allow file-read-data (literal "/"))
+(allow sysctl-read (sysctl-name "hw.pagesize_compat"))
 (allow file-read-data (literal {target}) (subpath {directory})
   (subpath "/System/Library") (subpath "/usr/lib")
   (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
