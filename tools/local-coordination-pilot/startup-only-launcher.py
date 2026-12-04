@@ -251,7 +251,7 @@ def codex_reply(replies, request_id):
     raise Hold('Codex startup metadata was rejected.')
 
 
-def cancel_ready(child, binary, expected):
+def terminate_ready(child, binary):
     proc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
     proc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
     proc.proc_pidpath.restype = ctypes.c_int
@@ -261,8 +261,16 @@ def cancel_ready(child, binary, expected):
     if child.poll() is not None:
         raise Hold('Startup worker exited before cancellation.')
     child.terminate()
+
+
+def wait_for_cancellation(child, expected):
     if child.wait(timeout=3) not in expected:
         raise Hold('Startup worker did not confirm termination.')
+
+
+def cancel_ready(child, binary, expected):
+    terminate_ready(child, binary)
+    wait_for_cancellation(child, expected)
 
 
 def codex_auth(binary, home):
@@ -546,7 +554,12 @@ def app_server_policy_baseline(binary, home):
                     sandbox.get('type') != 'readOnly' or sandbox.get('networkAccess') is not False or
                     result.get('instructionSources') != []):
                 raise Hold('The empty App Server control thread did not match.')
-        cancel_ready(child, binary, (0, -signal.SIGTERM))
+            terminate_ready(child, binary)
+            # Keep the same reader so buffered frames and shutdown output
+            # are checked under its existing byte and time limits.
+            for _ in replies:
+                raise Hold('Unexpected App Server output during policy probe shutdown.')
+        wait_for_cancellation(child, (0, -signal.SIGTERM))
         require_group_absent(child.pid)
 
 

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -226,10 +227,11 @@ class StartupLauncherTest(unittest.TestCase):
 
     def test_policy_baseline_uses_only_the_fixed_no_inference_exchange(self):
         child = Mock(pid=42)
+        child.wait.return_value = 0
         with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
                 patch.object(launcher.os, 'getpgid', return_value=42), \
                 patch.object(launcher, 'read_messages', return_value=(frame for frame in self.policy_frames())), \
-                patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel, \
+                patch.object(launcher, 'send') as send, patch.object(launcher, 'terminate_ready') as terminate, \
                 patch.object(launcher, 'require_group_absent') as absent:
             launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
         messages = [call.args[1] for call in send.call_args_list]
@@ -242,7 +244,8 @@ class StartupLauncherTest(unittest.TestCase):
         self.assertEqual(spawn.call_args.args[3], ['--strict-config', *launcher.APP_SERVER_ARGS])
         self.assertIs(spawn.call_args.kwargs['profile'], launcher.app_server_policy_probe_profile)
         self.assertIs(spawn.call_args.kwargs['own_session'], True)
-        cancel.assert_called_once()
+        terminate.assert_called_once_with(child, Path('/fixture/app-server'))
+        child.wait.assert_called_once_with(timeout=3)
         absent.assert_called_once_with(42)
 
     def policy_frames(self):
@@ -277,11 +280,11 @@ class StartupLauncherTest(unittest.TestCase):
                 with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(Mock(pid=42))), \
                         patch.object(launcher.os, 'getpgid', return_value=42), \
                         patch.object(launcher, 'read_messages', return_value=(row for row in frames)), \
-                        patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel:
+                        patch.object(launcher, 'send') as send, patch.object(launcher, 'terminate_ready') as terminate:
                     with self.assertRaises(launcher.Hold):
                         launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
                     self.assertEqual(send.call_count, sent)
-                    cancel.assert_not_called()
+                    terminate.assert_not_called()
 
     def test_policy_presence_or_drift_suppresses_the_baseline_receipt(self):
         binary, home = Path('/fixture/bin'), Path('/fixture/home')
@@ -297,6 +300,35 @@ class StartupLauncherTest(unittest.TestCase):
                 self.assertEqual(stage.call_count, launches)
                 self.assertEqual(probe.call_count, launches)
                 self.assertEqual(output.getvalue(), '')
+
+    def test_policy_baseline_holds_on_buffered_or_late_output(self):
+        warning = b'{"method":"configWarning","params":{}}\n'
+        request = b'{"id":9,"method":"item/tool/requestUserInput","params":{}}\n'
+        for buffered, late in [(warning, b''), (b'', warning), (b'', request), (b'', b'{"id":9'), (b'', None)]:
+            with self.subTest(buffered=buffered, late=late):
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, 'rb') as stdout, os.fdopen(write_fd, 'wb') as writer:
+                    writer.write(b''.join(json.dumps(frame).encode() + b'\n' for frame in self.policy_frames()))
+                    writer.write(buffered)
+                    writer.flush()
+                    child = Mock(pid=42, stdout=stdout)
+                    child.wait.return_value = 0
+
+                    def shutdown(*_args):
+                        if late is not None:
+                            writer.write(late)
+                            writer.close()
+
+                    with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)), \
+                            patch.object(launcher.os, 'getpgid', return_value=42), \
+                            patch.object(launcher, 'send'), patch.object(launcher, 'terminate_ready', side_effect=shutdown), \
+                            patch.object(launcher, 'STARTUP_SECONDS', 0.25), \
+                            patch.object(launcher, 'require_group_absent') as absent:
+                        expected = 'timed out' if late is None else 'Unexpected App Server output|Incomplete startup reply'
+                        with self.assertRaisesRegex(launcher.Hold, expected):
+                            launcher.app_server_policy_baseline(Path('/fixture/app-server'), Path('/fixture/home'))
+                        child.wait.assert_not_called()
+                        absent.assert_not_called()
 
     def test_policy_probe_ipc_is_scoped_to_the_disposable_baseline(self):
         binary, home = Path('/fixture/bin'), Path('/fixture/home')
