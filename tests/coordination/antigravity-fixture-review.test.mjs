@@ -33,12 +33,14 @@ function newProject(t) {
 test('approved Hydrogen fixture crosses the Python SDK adapter and persists in the dashboard', { timeout: 8000 }, async t => {
   const { project, path } = newProject(t);
   let observe;
+  let finished;
   const updates = [];
   let approvals = 0;
   let calls = 0;
   const review = createAntigravityFixtureReview(project, record => {
     observe(record);
-    updates.push(record.tasks.review.status);
+    updates.push([record.tasks.review.status, nodes.get('link-review').dataset.direction,
+      nodes.get('state-carbon').textContent]);
   }, {
     async confirm(plan, digest) {
       approvals++;
@@ -57,23 +59,35 @@ test('approved Hydrogen fixture crosses the Python SDK adapter and persists in t
       });
     },
   });
-  const { nodes } = mountDashboard({
+  const { body, nodes } = mountDashboard({
     dosaiProject: {
       view: async () => review.view(),
       subscribe(callback) { observe = callback; },
-      run: () => review.run(),
+      run(...args) {
+        assert.equal(args.length, 0);
+        finished = review.run();
+        return finished;
+      },
       stop: async () => review.stop(),
     },
   });
   await setImmediate();
+  assert.equal(body.dataset.reviewMode, 'managed');
+  assert.equal(nodes.get('mode').textContent, 'Offline Hydrogen review');
   assert.equal(nodes.get('owner-review').textContent, 'Antigravity Hydrogen');
-  assert.equal((await review.run()).phase, 'complete');
-  assert.deepEqual(updates.filter((phase, index) => !index || updates[index - 1] !== phase),
-    ['pending', 'assigned', 'reviewing', 'complete']);
+  assert.equal(nodes.get('agent-carbon').dataset.role, 'review');
+  assert.equal(nodes.get('agent-claude').dataset.role, 'test');
+  nodes.get('run').trigger('click');
+  assert.equal((await finished).phase, 'complete');
+  assert.deepEqual(updates.filter(([phase], index) => !index || updates[index - 1][0] !== phase), [
+    ['pending', 'none', 'Ready'], ['assigned', 'lead', 'Assigned'],
+    ['reviewing', 'specialist', 'Working'], ['complete', 'specialist', 'Done'],
+  ]);
   assert.equal(calls, 1);
   assert.equal(nodes.get('name-carbon').textContent, 'Antigravity Hydrogen');
   assert.equal(nodes.get('state-carbon').textContent, 'Done');
   assert.equal(nodes.get('note-review').textContent, 'The fixture needs an empty-input check.');
+  assert.equal(nodes.get('done-review').checked, true);
   assert.throws(() => openProject(path, { mode: 'managed-review' }), /Unexpected coordination database/);
   const reopened = openProject(path, mode);
   try {
@@ -116,12 +130,15 @@ test('declined local approval leaves the project idle and the SDK uncalled', asy
   assert.deepEqual(saved.events, []);
 });
 
-test('Stop closes the project without waiting for a late Hydrogen result', { timeout: 6000 }, async t => {
-  const { project } = newProject(t);
+test('dashboard Stop persists and rejects a late Hydrogen result', { timeout: 6000 }, async t => {
+  const { project, path } = newProject(t);
   const reached = Promise.withResolvers();
   const late = Promise.withResolvers();
   let acknowledgement = false;
+  let observe;
+  let running;
   const review = createAntigravityFixtureReview(project, record => {
+    observe(record);
     acknowledgement ||= record.notice === 'Codex is receiving the review';
   }, {
     confirm: approve,
@@ -130,15 +147,42 @@ test('Stop closes the project without waiting for a late Hydrogen result', { tim
       return late.promise;
     },
   });
-  const running = review.run();
+  const { nodes } = mountDashboard({
+    dosaiProject: {
+      view: async () => review.view(),
+      subscribe(callback) { observe = callback; },
+      run() {
+        running = review.run();
+        return running;
+      },
+      stop: async () => review.stop(),
+    },
+  });
+  await setImmediate();
+  nodes.get('run').trigger('click');
   const signal = await reached.promise;
-  assert.equal(review.stop().phase, 'stopped');
+  assert.equal(nodes.get('state-carbon').textContent, 'Working');
+  assert.equal(nodes.get('stop').disabled, false);
+  nodes.get('stop').trigger('click');
   assert.equal(signal.aborted, true);
   assert.equal((await running).phase, 'stopped');
   late.resolve(result);
   await setImmediate();
   assert.equal(acknowledgement, false);
-  assert.deepEqual(project.snapshot().events.map(event => event.type), ['assignment', 'progress']);
+  assert.equal(nodes.get('session-status').textContent, 'Session stopped');
+  assert.equal(nodes.get('done-review').checked, false);
+  assert.equal(nodes.get('link-review').dataset.direction, 'none');
+  const reopened = openProject(path, mode);
+  try {
+    const saved = reopened.snapshot();
+    assert.equal(saved.phase, 'stopped');
+    assert.deepEqual(saved.events.map(event => event.type), ['assignment', 'progress']);
+    assert.throws(() => reopened.forActor('carbon').update({
+      task: 'review', type: 'result', expectedRevision: saved.tasks.review.revision, note: 'Late result',
+    }), /Task update rejected/);
+  } finally {
+    reopened.close();
+  }
 });
 
 test('malformed, ambiguous or effect-bearing SDK output cannot reach the checklist', { timeout: 10000 }, async t => {

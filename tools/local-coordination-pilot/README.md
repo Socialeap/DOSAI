@@ -20,8 +20,9 @@ a Codex acknowledgement or a database write.
 The Python adapter translates one exact request into the documented SDK
 session API. Its source configuration disables tool access, subagents,
 and retries. The SDK port returns bounded raw bytes for DOSAI to validate.
-The test harness supplies the simulated SDK API. The desktop Run button
-retains its existing offline fixture and exposes no Antigravity launcher.
+The Python test harness supplies the simulated SDK API. The desktop
+`--hydrogen-review` mode uses a fixed in-process SDK reply and the existing
+Codex stand-in. The native approval dialog labels both as stand-ins.
 [Antigravity SDK](https://antigravity.google/docs/sdk/overview/) ·
 [SDK tool controls](https://antigravity.google/docs/sdk/tools/) ·
 [SDK retry configuration](https://github.com/google-antigravity/antigravity-sdk-python/blob/main/google/antigravity/types.py)

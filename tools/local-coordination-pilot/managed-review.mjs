@@ -5,7 +5,7 @@ import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
 import { createIncludedCodexFixture } from './included-codex-launcher.mjs';
 
-// The desktop entry keeps its fixed Codex/Claude offline fixture.
+// Keep the Codex/Claude fixture separate from the Hydrogen review.
 export function createManagedReview(project, publish, { confirm, execute = runManagedFixtureTurn }) {
   if (project.mode === 'antigravity-review') throw new Error('The Antigravity database requires its own fixture.');
   return createReview(project, publish, { confirm, execute, roles: pilotRoles() });
