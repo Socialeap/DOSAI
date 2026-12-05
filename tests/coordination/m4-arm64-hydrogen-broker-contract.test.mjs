@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   inspectArm64HydrogenBrokerPreflight, inspectArm64HydrogenBrokerReceipt,
 } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-broker-contract.mjs';
+import { inspectArm64HydrogenGuestManifest } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
 
 const ns = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
 const epoch = 1_800_000_000_000;
@@ -249,4 +250,163 @@ test('receipt withholds a match unless guest and host cleanup are independently 
       assert.deepEqual(inspectArm64HydrogenBrokerReceipt(input(f)), { ...sourceOnly, reason: 'CLEANUP_UNVERIFIED' });
     });
   }
+});
+
+const rawPin = bytes => ({ sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length });
+const inventoryPin = bytes => ({ sha256: correlate('guest-inventory', bytes), sizeBytes: bytes.length });
+const manifestHold = { ...sourceOnly, schema_id: `${ns}guest-manifest-result:1` };
+
+function guestFixture() {
+  const broker = fixture();
+  const bootArgumentsBytes = Buffer.from('root=/dev/vda rootfstype=squashfs ro rdinit=/init');
+  const kernelConfigurationBytes = Buffer.from('SYNTHETIC_KCONFIG_FIXTURE\n');
+  broker.plan.pins.bootArguments = rawPin(bootArgumentsBytes).sha256;
+  const components = { earlyInit: rawPin(Buffer.from('FIXTURE_INIT')) };
+  for (const role of ['supervisor', 'connector', 'broker', 'responder', 'observer', 'watchdog', 'egressPolicy']) {
+    components[role] = { sha256: broker.plan.pins[role], sizeBytes: 123 };
+  }
+  const images = Object.fromEntries(['kernel', 'initramfs', 'immutableRoot']
+    .map(role => [role, { sha256: broker.plan.pins[role], sizeBytes: 2_048 }]));
+  const manifest = {
+    ...frame('guest-manifest'), candidateCommit: broker.plan.candidateCommit, architecture: 'arm64',
+    bootProtocol: 'LINUX_DIRECT_BOOT', runtimeEligible: false, releaseStatus: 'COMPOSITION_DECLARED_UNVERIFIED',
+    images, bootArguments: rawPin(bootArgumentsBytes), kernelConfiguration: rawPin(kernelConfigurationBytes),
+    kernelProfile: { networkStack: 'guest-only', virtualNics: 0, moduleLoading: false,
+      debugInterfaces: false, interactiveConsole: false },
+    bootChain: { initramfsEntry: '/init', rootDevice: '/dev/vda', rootFilesystem: 'squashfs', rootReadOnly: true,
+      rootEntry: '/sbin/dosai-hydrogen-supervisor', alternateInit: false, rescueShell: false, login: false },
+    components,
+  };
+  const directory = path => ({ path, type: 'directory', mode: '0555', uid: 0, gid: 0, sha256: null, sizeBytes: 0 });
+  const file = (path, component, mode = '0555') => ({
+    path, type: 'file', mode, uid: 0, gid: 0, ...components[component],
+  });
+  const inventory = (role, entries) => ({
+    ...frame('guest-inventory'), imageRole: role, imageSha256: images[role].sha256,
+    imageSizeBytes: images[role].sizeBytes, entries,
+  });
+  return {
+    broker, manifest, bootArgumentsBytes, kernelConfigurationBytes,
+    initramfs: inventory('initramfs', [directory('/dev'), file('/init', 'earlyInit'), directory('/newroot'),
+      directory('/proc'), directory('/sys')]),
+    root: inventory('immutableRoot', [
+      directory('/dev'), directory('/etc'), directory('/etc/dosai'),
+      file('/etc/dosai/hydrogen-egress-policy.json', 'egressPolicy', '0444'),
+      directory('/proc'), directory('/run'), directory('/sbin'),
+      ...['broker', 'connector', 'observer', 'responder', 'supervisor', 'watchdog']
+        .map(role => file(`/sbin/dosai-hydrogen-${role}`, role)), directory('/sys'),
+    ]),
+  };
+}
+
+function guestInput(f) {
+  const initramfsInventoryBytes = encode(f.initramfs);
+  const rootInventoryBytes = encode(f.root);
+  f.manifest.inventoryPins = {
+    initramfs: inventoryPin(initramfsInventoryBytes), immutableRoot: inventoryPin(rootInventoryBytes),
+  };
+  const manifestBytes = encode(f.manifest);
+  f.broker.plan.pins.artifactManifest = correlate('guest-manifest', manifestBytes);
+  f.broker.readback.pins = { ...f.broker.plan.pins };
+  f.broker.readback.planDigest = correlate('plan', encode(f.broker.plan));
+  return {
+    planBytes: encode(f.broker.plan), readbackBytes: encode(f.broker.readback), nowMs: f.broker.nowMs,
+    manifestBytes, initramfsInventoryBytes, rootInventoryBytes,
+    bootArgumentsBytes: f.bootArgumentsBytes, kernelConfigurationBytes: f.kernelConfigurationBytes,
+  };
+}
+
+test('manifest correlates the reviewed plan, boot bytes and inventories without granting authority', () => {
+  const bytes = guestInput(guestFixture());
+  const result = inspectArm64HydrogenGuestManifest(bytes);
+  assert.deepEqual(result, {
+    ...manifestHold, reason: 'SYNTHETIC_BOOT_COMPOSITION_MATCHED',
+    planDigest: correlate('plan', bytes.planBytes), preflightDigest: correlate('preflight', bytes.readbackBytes),
+    manifestDigest: correlate('guest-manifest', bytes.manifestBytes),
+  });
+  assert.ok(Object.isFrozen(result));
+  assert.equal(inspectArm64HydrogenGuestManifest({ ...bytes, readbackBytes: undefined }).reason, 'PREFLIGHT_READBACK_REJECTED');
+});
+
+test('manifest rejects schema, artifact, profile, boot-chain, and runtime authority drift', async t => {
+  for (const [name, mutate] of [
+    ['unknown version', f => { f.manifest.schema_version = 2; }],
+    ['outside synthetic scope', f => { f.manifest.scope = 'LIVE'; }],
+    ['wrong revision', f => { f.manifest.candidateCommit = 'b'.repeat(40); }],
+    ['wrong architecture', f => { f.manifest.architecture = 'amd64'; }],
+    ['runtime eligible', f => { f.manifest.runtimeEligible = true; }],
+    ['claimed verified release', f => { f.manifest.releaseStatus = 'VERIFIED'; }],
+    ['missing kernel', f => { delete f.manifest.images.kernel; }],
+    ['changed root image', f => { f.manifest.images.immutableRoot.sha256 = changed; }],
+    ['nonpositive image size', f => { f.manifest.images.initramfs.sizeBytes = 0; }],
+    ['changed broker pin', f => { f.manifest.components.broker.sha256 = changed; }],
+    ['missing watchdog', f => { delete f.manifest.components.watchdog; }],
+    ['virtual NIC', f => { f.manifest.kernelProfile.virtualNics = 1; }],
+    ['debug enabled', f => { f.manifest.kernelProfile.debugInterfaces = true; }],
+    ['interactive console', f => { f.manifest.kernelProfile.interactiveConsole = true; }],
+    ['mutable root', f => { f.manifest.bootChain.rootReadOnly = false; }],
+    ['alternate init', f => { f.manifest.bootChain.alternateInit = true; }],
+    ['rescue shell', f => { f.manifest.bootChain.rescueShell = true; }],
+  ]) {
+    await t.test(name, () => {
+      const f = guestFixture();
+      mutate(f);
+      const result = inspectArm64HydrogenGuestManifest(guestInput(f));
+      assert.equal(result.reason, 'GUEST_MANIFEST_REJECTED');
+      assert.equal(result.guestExecutionAuthorized, false);
+      assert.equal(Object.hasOwn(result, 'manifestDigest'), false);
+    });
+  }
+  const bytes = guestInput(guestFixture());
+  for (const manifestBytes of [undefined, Buffer.alloc(8_193), Buffer.from('{"scope":"a","scope":"b"}'),
+    Buffer.concat([bytes.manifestBytes, Buffer.from('\n')])]) {
+    assert.equal(inspectArm64HydrogenGuestManifest({ ...bytes, manifestBytes }).reason, 'GUEST_MANIFEST_REJECTED');
+  }
+});
+
+test('boot bytes must match reviewed pins and the fixed direct-boot command line', () => {
+  const bytes = guestInput(guestFixture());
+  assert.equal(inspectArm64HydrogenGuestManifest({
+    ...bytes, kernelConfigurationBytes: Buffer.from('OTHER_FIXTURE'),
+  }).reason, 'BOOT_BYTES_REJECTED');
+  assert.equal(inspectArm64HydrogenGuestManifest({
+    ...bytes, bootArgumentsBytes: undefined,
+  }).reason, 'BOOT_BYTES_REJECTED');
+  const f = guestFixture();
+  f.bootArgumentsBytes = Buffer.concat([f.bootArgumentsBytes, Buffer.from(' init=/bin/sh')]);
+  f.manifest.bootArguments = rawPin(f.bootArgumentsBytes);
+  f.broker.plan.pins.bootArguments = f.manifest.bootArguments.sha256;
+  assert.equal(inspectArm64HydrogenGuestManifest(guestInput(f)).reason, 'BOOT_BYTES_REJECTED');
+});
+
+test('boot composition requires exact inventories bound to their images and installed bytes', async t => {
+  const earlyInit = f => f.initramfs.entries.find(entry => entry.path === '/init');
+  const supervisor = f => f.root.entries.find(entry => entry.path === '/sbin/dosai-hydrogen-supervisor');
+  const policy = f => f.root.entries.find(entry => entry.path === '/etc/dosai/hydrogen-egress-policy.json');
+  for (const [name, mutate] of [
+    ['inventory mapped to another image', f => { f.root.imageSha256 = changed; }],
+    ['inventory image size changed', f => { f.initramfs.imageSizeBytes++; }],
+    ['swapped inventory role', f => { f.initramfs.imageRole = 'immutableRoot'; }],
+    ['early init digest changed', f => { earlyInit(f).sha256 = changed; }],
+    ['supervisor size changed', f => { supervisor(f).sizeBytes++; }],
+    ['missing early init', f => { f.initramfs.entries = f.initramfs.entries.filter(entry => entry.path !== '/init'); }],
+    ['unexpected executable', f => { f.root.entries.push({ ...f.root.entries[1], path: '/bin/sh' }); }],
+    ['nested traversal', f => { supervisor(f).path = '/sbin/../bin/init'; }],
+    ['duplicate path', f => { supervisor(f).path = '/sbin/dosai-hydrogen-broker'; }],
+    ['noncanonical order', f => { f.root.entries.reverse(); }],
+    ['symlink in boot chain', f => { earlyInit(f).type = 'symlink'; }],
+    ['non-root owner', f => { supervisor(f).uid = 1_001; }],
+    ['writable policy', f => { policy(f).mode = '0644'; }],
+    ['unapproved disposition', f => { supervisor(f).capabilities = ['net-admin']; }],
+  ]) {
+    await t.test(name, () => {
+      const f = guestFixture();
+      mutate(f);
+      assert.equal(inspectArm64HydrogenGuestManifest(guestInput(f)).reason, 'BOOT_COMPOSITION_REJECTED');
+    });
+  }
+  const bytes = guestInput(guestFixture());
+  assert.equal(inspectArm64HydrogenGuestManifest({
+    ...bytes, rootInventoryBytes: Buffer.concat([bytes.rootInventoryBytes, Buffer.from('\n')]),
+  }).reason, 'BOOT_COMPOSITION_REJECTED');
 });

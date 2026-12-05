@@ -94,6 +94,31 @@ records and supplies no attestation, approval, reservation, or runtime grant.
 Repeated verification is read-only. Launch and replay prevention remain
 responsibilities of a separately authorized runtime.
 
+### Synthetic guest manifest and boot composition
+
+The [guest manifest checker](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs)
+first requires a matching synthetic preflight. The `guest-manifest:1` and
+`guest-inventory:1` records use the same version 1 namespace and exact-byte
+digest convention. The manifest must match `plan.pins.artifactManifest`,
+the pinned ARM64 image roles, and every planned installed component digest.
+The command line and configuration fixtures match their raw byte sizes and
+SHA-256 pins. The only modeled chain runs `/init` into the fixed supervisor
+on read-only `/dev/vda` SquashFS.
+
+Each inventory binds to its image role, size, and digest. The checker
+requires the fixed ordered paths, object types, ownership, modes, sizes and
+digests, including the early init, supervisor, connector, broker,
+responder, observer, watchdog and policy. A different order, extra
+executable, symlink, writable policy, or changed installed digest holds
+the check even when the fixture record digests are recomputed.
+
+This is a separate, runtime-ineligible Hydrogen proposal. It leaves the
+[accepted p3 guest manifest v2](../architecture/schemas/v2/guest-artifact-manifest.schema.json)
+and its disabled network stack intact. Inventory and kernel configuration
+fixtures establish only source-level consistency. This checker derives no
+inventory from an image, verifies no real kernel configuration or image
+bytes, and returns `HOLD` even for a matching synthetic composition.
+
 Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
 with pinned Node 24.18.0.
 
