@@ -105,8 +105,24 @@ invalid finding, oversized response, and Stop during HTTPS. Stop requires the
 sender to reject the exchange, the receiver to observe disconnection, both
 process groups to be absent, and no finding to be reported.
 
-This proof uses synthetic approval and scope evidence, a test trust root, and
-zero provider credentials. The in-memory coordination tests separately cover
-late replies and dashboard persistence. Production egress enforcement,
-credential custody, verified spend, and local owner approval remain
-prerequisites for a live exchange.
+## Dashboard integration qualification
+
+```sh
+"$HOME/.local/bin/codex-heavy" /opt/homebrew/bin/python3 -I -B \
+  tests/fixtures/coordination/hydrogen-loopback-tls-probe.py "$node_binary" --verify-dashboard
+```
+
+The test runs the existing dashboard renderer in its DOM fixture and uses
+the managed review cycle with a disposable project database. The test
+approval binds the sender's plan digest before the Codex assignment fixture
+runs. The renderer shows assignment, progress, and the validated finding
+returned from confined TLS. Reopening the database verifies the result.
+A declined approval leaves the project idle. In the Stop case the runner
+waits for the receiver to confirm the HTTPS request, then clicks the dashboard
+Stop control. It verifies transport cleanup and rejects a late project write.
+
+Both commands use synthetic approval and scope evidence, a test trust root,
+and zero provider credentials. Dashboard qualification uses the DOM fixture
+and keeps the packaged Electron launch path outside its scope. Production
+egress enforcement, credential custody, verified spend, and local owner
+approval remain prerequisites for a live exchange.

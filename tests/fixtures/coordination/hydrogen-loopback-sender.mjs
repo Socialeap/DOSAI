@@ -68,7 +68,7 @@ async function run(caseName, directory) {
       status: 'OFFLINE_RESERVATION_RECORDED', planDigest: digest,
       executionPermitted: false, finding: 'missing_validation',
     });
-    return 'TLS_1_3_REVIEW_RECEIVED';
+    return { status: 'TLS_1_3_REVIEW_RECEIVED', finding: result.finding };
   } catch (error) {
     if (controller.signal.aborted && error.name === 'AbortError') return 'STOPPED';
     if (error instanceof TransportFailure) return error.message;
@@ -85,7 +85,7 @@ async function run(caseName, directory) {
   }
 }
 
-run(...process.argv.slice(2)).then(status => report({ status })).catch(() => {
+run(...process.argv.slice(2)).then(result => report(typeof result === 'string' ? { status: result } : result)).catch(() => {
   process.stderr.write('HOLD. Loopback sender did not qualify.\n');
   process.exitCode = 2;
 });
