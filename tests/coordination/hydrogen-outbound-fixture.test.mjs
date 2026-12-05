@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,6 +9,8 @@ import { createHydrogenOutboundFixture } from '../../tools/local-coordination-pi
 import { hydrogenApiReviewRequest } from '../../tools/local-coordination-pilot/hydrogen-api-review.mjs';
 import { openHydrogenReservationFixture } from '../../tools/local-coordination-pilot/hydrogen-reservation-fixture.mjs';
 import { createHydrogenSenderFixture } from '../../tools/local-coordination-pilot/hydrogen-sender-fixture.mjs';
+import { maxTurnBytes } from '../../tools/local-coordination-pilot/managed-turn.mjs';
+import { createHydrogenMemoryTlsFixture } from '../fixtures/coordination/hydrogen-memory-tls.mjs';
 
 const epoch = 1_800_000_000_000;
 const candidateCommit = 'a'.repeat(40);
@@ -278,6 +281,114 @@ test('Stop cancels the active exchange and discards a finding that arrives later
     responseReady.resolve(response());
     await assert.rejects(sender.send({ planDigest: digest }, new AbortController().signal), { name: 'AbortError' });
   } finally {
+    sender.close();
+  }
+});
+
+function certificate(directory, name = service) {
+  const config = join(directory, 'fixture-cert.cnf');
+  const certificatePath = join(directory, 'fixture-cert.pem');
+  const keyPath = join(directory, 'fixture-key.pem');
+  writeFileSync(config, [
+    '[req]', 'prompt=no', 'distinguished_name=dn', 'x509_extensions=ext',
+    '[dn]', 'CN=' + name, '[ext]', 'subjectAltName=DNS:' + name, 'basicConstraints=critical,CA:TRUE', '',
+  ].join('\n'), { mode: 0o600 });
+  execFileSync('/usr/bin/openssl', [
+    'req', '-x509', '-nodes', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-days', '1',
+    '-config', config, '-out', certificatePath, '-keyout', keyPath,
+  ], { env: { PATH: '/usr/bin:/bin' }, cwd: directory, stdio: 'ignore', timeout: 5000 });
+  return { key: readFileSync(keyPath), cert: readFileSync(certificatePath) };
+}
+
+test('the approved sender completes HTTP over a verified in-memory TLS 1.3 connection', async t => {
+  const directory = privateDirectory(t);
+  const identity = certificate(directory);
+  let requests = 0;
+  const sender = senderFixture(directory, createHydrogenMemoryTlsFixture({
+    ...identity, ca: identity.cert,
+    respond(peer) {
+      requests++;
+      assert.deepEqual(peer, { serverName: service, protocol: 'TLSv1.3' });
+      return response();
+    },
+  }));
+  try {
+    const { digest } = sender.prepare();
+    const result = await sender.send({ planDigest: digest }, new AbortController().signal);
+    assert.equal(result.finding, 'missing_validation');
+    assert.equal(result.executionPermitted, false);
+    assert.equal(requests, 1);
+  } finally {
+    sender.close();
+  }
+});
+
+test('TLS rejects both a wrong hostname and an untrusted certificate before HTTP dispatch', async t => {
+  const good = certificate(privateDirectory(t));
+  const wrong = certificate(privateDirectory(t), 'alternate.invalid');
+  assert.throws(() => createHydrogenMemoryTlsFixture({ ...good, respond: response }), /explicit test.*trust/);
+  for (const { ca, code } of [
+    { ca: wrong.cert, code: 'ERR_TLS_CERT_ALTNAME_INVALID' },
+    { ca: good.cert, code: 'DEPTH_ZERO_SELF_SIGNED_CERT' },
+  ]) {
+    const sender = senderFixture(privateDirectory(t), createHydrogenMemoryTlsFixture({
+      ...wrong, ca, respond: () => assert.fail('An unverified peer received HTTP.'),
+    }));
+    try {
+      const { digest } = sender.prepare();
+      await assert.rejects(sender.send({ planDigest: digest }, new AbortController().signal), { code });
+    } finally {
+      sender.close();
+    }
+  }
+});
+
+test('HTTP redirect and oversized response fail closed over real TLS', async t => {
+  const identity = certificate(privateDirectory(t));
+  for (const { reply, error } of [
+    { reply: { status: 307, location: 'https://alternate.invalid', body: Buffer.alloc(0) }, error: /response rejected/ },
+    { reply: { status: 200, body: Buffer.alloc(maxTurnBytes + 1) }, error: /body limit exceeded/ },
+  ]) {
+    let requests = 0;
+    const sender = senderFixture(privateDirectory(t), createHydrogenMemoryTlsFixture({
+      ...identity, ca: identity.cert,
+      respond() { requests++; return reply; },
+    }));
+    try {
+      const { digest } = sender.prepare();
+      const signal = new AbortController().signal;
+      await assert.rejects(sender.send({ planDigest: digest }, signal), error);
+      await assert.rejects(sender.send({ planDigest: digest }, signal), /mismatched/);
+      assert.equal(requests, 1);
+    } finally {
+      sender.close();
+    }
+  }
+});
+
+test('Stop aborts a pending TLS exchange and drops the late HTTP response', async t => {
+  const directory = privateDirectory(t);
+  const identity = certificate(directory);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const sender = senderFixture(directory, createHydrogenMemoryTlsFixture({
+    ...identity, ca: identity.cert,
+    async respond(_peer, signal) {
+      started.resolve(signal);
+      await release.promise;
+      return response();
+    },
+  }));
+  try {
+    const { digest } = sender.prepare();
+    const reply = sender.send({ planDigest: digest }, new AbortController().signal);
+    const signal = await Promise.race([started.promise, reply]);
+    sender.stop();
+    assert.equal(signal.aborted, true);
+    release.resolve();
+    await assert.rejects(reply, { name: 'AbortError' });
+  } finally {
+    release.resolve();
     sender.close();
   }
 });
