@@ -58,3 +58,10 @@ audited grants, trusted project and quota readback, TLS transport confinement,
 and a signed-in Codex spend check. Google privilege verification applies
 when enrolling a real credential. The offline fixture uses no credentials,
 and the Antigravity ACP and native-builder gates remain independent.
+
+The standalone sender fixture accepts only a matching plan digest. It commits
+the fixture reservation before calling an injected in-process exchange with
+the fixed request. Redirects and unsuccessful responses exhaust the
+reservation. Stop aborts the wait and discards late replies. This test
+exercises dispatch ordering and rejection. A real HTTP client and observed TLS
+enforcement remain separate prerequisites.
