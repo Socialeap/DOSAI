@@ -55,12 +55,16 @@ function readEvidence(bytes, nowMs) {
   });
 }
 
-// Models one reservation in memory. No port can send a request or supply a key.
+// Models one offline reservation. No port can send a request or supply a key.
 // The approved digest is synthetic input and does not represent owner authority.
-export function createHydrogenOutboundFixture({ candidateCommit, observe, now = Date.now }) {
+export function createHydrogenOutboundFixture({ candidateCommit, observe, now = Date.now, reservation }) {
   if (typeof candidateCommit !== 'string' || !/^[a-f0-9]{40}$/.test(candidateCommit) ||
       typeof observe !== 'function' || typeof now !== 'function') {
     throw new Error('Expected a pinned commit and an offline evidence source.');
+  }
+  if (reservation !== undefined &&
+      (typeof reservation?.reserve !== 'function' || typeof reservation?.stop !== 'function')) {
+    throw new Error('Expected a Hydrogen offline reservation store.');
   }
   let prepared;
   let started = false;
@@ -92,14 +96,21 @@ export function createHydrogenOutboundFixture({ candidateCommit, observe, now = 
       throw new Error('Hydrogen fixture evidence changed before reservation.');
     }
     signal.throwIfAborted();
+    if (reservation && reservation.reserve(approval.digest) !== true) {
+      throw new Error('Hydrogen offline reservation already closed.');
+    }
+    signal.throwIfAborted();
+    if (stopped) throw new Error('Hydrogen fixture stopped.');
     return Object.freeze({
-      status: 'OFFLINE_RESERVATION_VERIFIED', planDigest: approval.digest, executionPermitted: false,
+      status: reservation ? 'OFFLINE_RESERVATION_RECORDED' : 'OFFLINE_RESERVATION_VERIFIED',
+      planDigest: approval.digest, executionPermitted: false,
     });
   }
 
   function stop() {
     stopped = true;
     prepared = undefined;
+    reservation?.stop();
   }
 
   return Object.freeze({ prepare, reserve, stop });
