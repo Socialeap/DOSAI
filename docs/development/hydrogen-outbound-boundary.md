@@ -36,6 +36,85 @@ as configured. Use synthetic inputs for the Free tier proof.
 [Hydrogen pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen#pricing) ·
 [Project rate limits](https://aistudio.google.com/docs/rate-limits)
 
+## Proposed egress and credential custody
+
+Keep the renderer and review agents outside the egress and credential
+boundary. The renderer requests the fixed review and receives only a bounded
+status or finding. The trusted supervisor verifies the exact candidate, the
+enrolled credential scope and generation, the selected resolver and egress
+policy, current $0 evidence for both providers, and the local approval. A
+durable reservation precedes resolving or connecting for the review.
+
+1. **Connect.** A dedicated, credential-free connector resolves only
+   `generativelanguage.googleapis.com` through the reviewed resolver. The
+   initial pilot selects one canonical, globally reachable IPv4 address from
+   that answer. Reject expired or ambiguous observations, special-purpose
+   addresses, IPv6 and alternate ports. Bind network enforcement to that
+   single numeric peer on TCP 443. Deny proxy configuration, redirects,
+   retries, a second resolution, and alternate addresses or providers.
+2. **Transfer and verify.** Pass the owned connected socket over authenticated
+   local IPC. Bind its custody to the attempt and positively identify the
+   peer. Verify the connector released its copy before granting use. The
+   credential broker has no independent dial path. It verifies
+   that same peer and performs a TLS 1.3 client handshake on that socket
+   using the exact hostname for SNI and certificate verification and the
+   reviewed system trust roots. Network identity comes from the held socket
+   and verified handshake. The egress connector never handles credential
+   values or application request bytes.
+3. **Use.** Before the first credential-bearing byte, the broker checks the
+   same socket, the current egress lease, the exact request and the enrolled
+   credential generation. It retrieves the one approved item and performs
+   the fixed request over the held connection. Keep the credential and
+   `x-goog-api-key` header within the broker. Return only the validated
+   finding or a closed error. Disable credential-bearing diagnostics and
+   prevent secret persistence in logs, audit, crash dumps, and child state.
+4. **Stop.** Revoke use, close the owned socket and reject late replies.
+   Verify socket and process cleanup before allowing reuse of resources.
+   Uncertain delivery or cleanup consumes the attempt. A request already
+   sent may finish remotely.
+
+### Enrollment and verification
+
+Select one exact Journal AI test-project key resource. A future
+owner-authorized enrollment must bind the installed value to that resource
+through the same trusted provider transaction. One candidate is a dedicated
+enrollment helper using the separately authorized owner session to obtain the
+value for that exact resource and store it directly. The runtime broker
+receives zero enrollment or key-management privileges. A lookup of project
+and API restrictions alone cannot establish which value is in local custody.
+Keep key-string reads out of routine readback. Avoid lookup by raw key and
+avoid copying a value through a clipboard, shell, chat, or config file.
+Use project-scoped metadata access with only the required permissions.
+Google's predefined API Keys Viewer role includes key-string access, so the
+role name alone cannot establish metadata-only access.
+[Google API Keys metadata and key-string methods](https://docs.cloud.google.com/api-keys/docs/get-info-api-keys) ·
+[Google API Keys IAM permissions](https://docs.cloud.google.com/api-keys/docs/access-control)
+
+Proposed macOS custody is a signed broker using its default application ID
+group in the data protection Keychain and a non-synchronizing item. Read back the actual
+entitlements, provisioning and item policy on the intended Mac. Prove that
+the renderer, workers, a signed app without that group, and a replaced broker cannot
+retrieve the item. Reject a locked, absent, revoked, re-enrolled, or rotated
+item and any change to Google project or API scope. Rotation invalidates the
+approved generation and requires new evidence and local approval.
+[Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) ·
+[Apple Keychain access groups](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps/)
+
+### Qualification sequence
+
+| Checkpoint | Required evidence |
+| --- | --- |
+| Source review | Owner-reviewed trust-boundary decision. The offline model must reject destination and TLS drift, key substitution, scope and generation drift, revoked approval, and late replies. |
+| Credential-free Mac qualification | Verify production-shaped process isolation and numeric egress enforcement with a synthetic endpoint. Prove single socket ownership, wrong-peer denial, no connector access to application data, and bounded cleanup. |
+| Synthetic custody qualification | Verify the signed broker and access group with a disposable item. Check authenticated caller, denied non-broker access, stale generation, locked item, teardown, and redacted output. |
+| Separate live gate | Obtain authorization for enrollment and permitted metadata readback. Verify the selected project's current Free tier and exact Hydrogen quota, verify included-only Codex with paid fallback prevented, and obtain fresh local approval before any live review. |
+
+The offline harness under `tests/coordination/hydrogen-provider-boundary.test.mjs`
+uses a TEST-NET address and invented scope digests. It exercises the existing
+sender's durable reservation with simulated resolution, TLS peer, and typed
+credential use. It carries zero credential values and starts zero sockets.
+Its synthetic approval and status records grant zero runtime permission.
+
 ## Approval, reservation, and Stop
 
 Bind the candidate commit, attempt, exact request, verified scopes, expiry,
