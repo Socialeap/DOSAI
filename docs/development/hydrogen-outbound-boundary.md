@@ -85,19 +85,28 @@ Python lacks TLS 1.3.
   tests/fixtures/coordination/hydrogen-loopback-tls-probe.py "$node_binary"
 ```
 
-The disposable receiver binds to an ephemeral port on `127.0.0.1`. The
-worker starts with a default-deny profile and one outbound loopback port.
-Each case checks that a second listening port, a worker bind, a sibling file,
-and another executable are denied. The receiver checks the exact synthetic
-request and TLS version. The client uses the numeric loopback address and
-verifies the pinned hostname using an ephemeral test certificate. The six
-cases cover the synthetic reply, wrong hostname, untrusted certificate,
-redirect, response size limit, and Stop. Stop requires the receiver to observe
-disconnection, the worker group to be absent, and the result stream to be empty.
+The sender has network access denied and holds the disposable SQLite
+reservation. The test runner checks the empty disposition, supplies a synthetic
+approval digest, then reads back the committed reservation and exact body digest
+before launching the TLS worker. The receiver checks the committed reservation
+again when it accepts HTTPS. Reopening the database after the first process exits
+rejects a fresh synthetic approval and leaves the original reservation intact.
 
-This is a transport fixture run under the local workload gate. It uses
-disposable keys for fixture TLS and requires zero provider credentials. Its
-listener, trust, and port rule apply only to the loopback test. The durable
-reservation and late-result checks remain in the separate coordination suite.
-Production egress enforcement, trusted spend evidence, credential custody, and
-local owner approval remain prerequisites for a live exchange.
+The receiver binds to an ephemeral port on `127.0.0.1`. The worker's default-deny
+profile allows outbound TCP only to that port. The canaries check denial of a
+second listening port, access to the sender database, and another executable.
+The worker also checks that it cannot bind a listening socket. It verifies the
+fixed hostname over TLS 1.3 using a disposable test certificate and returns a
+bounded response to the sender, which admits only a known finding.
+
+The eleven cases cover success, replay, declined and mismatched approvals,
+changed scope evidence, wrong hostname, untrusted certificate, redirect,
+invalid finding, oversized response, and Stop during HTTPS. Stop requires the
+sender to reject the exchange, the receiver to observe disconnection, both
+process groups to be absent, and no finding to be reported.
+
+This proof uses synthetic approval and scope evidence, a test trust root, and
+zero provider credentials. The in-memory coordination tests separately cover
+late replies and dashboard persistence. Production egress enforcement,
+credential custody, verified spend, and local owner approval remain
+prerequisites for a live exchange.
