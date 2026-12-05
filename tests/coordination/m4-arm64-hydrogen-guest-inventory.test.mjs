@@ -30,6 +30,23 @@ test('newc inventories the original bytes, including allowed trailing zero paddi
   assertInventory(readHydrogenInitramfsInventory(image), image, 'initramfs');
 });
 
+test('file observers receive detached copies of decoded regular file bytes', () => {
+  for (const [read, image, role] of [
+    [readHydrogenInitramfsInventory, newcFixture(entries), 'initramfs'],
+    [readHydrogenSquashfsInventory, squashfsFixture(entries, { compressed: true }), 'immutableRoot'],
+  ]) {
+    const pristine = Buffer.from(image);
+    const observed = new Map();
+    const result = read(image, (path, bytes) => {
+      observed.set(path, digest(bytes));
+      bytes.fill(0);
+    });
+    assert.deepEqual(observed, new Map(entries.filter(row => row.type === 'file').map(row => [row.path, digest(row.data)])));
+    assert.deepEqual(image, pristine);
+    assertInventory(result, image, role);
+  }
+});
+
 test('newc rejects malformed records, aliases and noncanonical trees', () => {
   const good = newcFixture(entries);
   const badHeaders = [

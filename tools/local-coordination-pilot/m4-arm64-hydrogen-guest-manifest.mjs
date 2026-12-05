@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { inspectArm64HydrogenBrokerPreflight } from './m4-arm64-hydrogen-broker-contract.mjs';
 import { readHydrogenInitramfsInventory, readHydrogenSquashfsInventory } from './m4-arm64-hydrogen-guest-inventory.mjs';
+import { readHydrogenKernelPageSize, verifyHydrogenGuestElf } from './m4-arm64-hydrogen-guest-binaries.mjs';
 
 const namespace = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
 const bootArguments = 'root=/dev/vda rootfstype=squashfs ro rdinit=/init';
@@ -34,6 +35,7 @@ const rootLayout = Object.freeze([
   ['/sys', null],
 ]);
 const componentRoles = ['earlyInit', ...rootLayout.map(([, role]) => role).filter(Boolean)];
+const rootExecutables = rootLayout.filter(([, role]) => role !== null && role !== 'egressPolicy').map(([path]) => path);
 
 function exactKeys(record, fields) {
   return record !== null && typeof record === 'object' && !Array.isArray(record) &&
@@ -122,14 +124,28 @@ function inspectComposition({
   }
 
   const commandLine = snapshot(bootArgumentsBytes, 4_096);
+  const kernelConfig = snapshot(kernelConfigurationBytes, 262_144);
   if (!checksBytes(commandLine, manifest.bootArguments) || !commandLine.equals(Buffer.from(bootArguments, 'ascii')) ||
-      !checksBytes(snapshot(kernelConfigurationBytes, 262_144), manifest.kernelConfiguration)) {
+      !checksBytes(kernelConfig, manifest.kernelConfiguration)) {
     return result('BOOT_BYTES_REJECTED');
   }
+  const executables = new Map();
+  let pageSize;
   if (images) {
     try {
-      initramfsInventoryBytes = Buffer.from(JSON.stringify(readHydrogenInitramfsInventory(images.initramfsBytes)));
-      rootInventoryBytes = Buffer.from(JSON.stringify(readHydrogenSquashfsInventory(images.rootFilesystemBytes)));
+      pageSize = readHydrogenKernelPageSize(kernelConfig);
+    } catch {
+      return result('KERNEL_PROFILE_REJECTED');
+    }
+    try {
+      const initramfs = readHydrogenInitramfsInventory(images.initramfsBytes, (path, bytes) => {
+        if (path === '/init') executables.set(path, bytes);
+      });
+      const root = readHydrogenSquashfsInventory(images.rootFilesystemBytes, (path, bytes) => {
+        if (rootExecutables.includes(path)) executables.set(path, bytes);
+      });
+      initramfsInventoryBytes = Buffer.from(JSON.stringify(initramfs));
+      rootInventoryBytes = Buffer.from(JSON.stringify(root));
     } catch {
       return result('GUEST_IMAGE_REJECTED');
     }
@@ -139,6 +155,13 @@ function inspectComposition({
       !checkInventory(snapshot(rootInventoryBytes), 'immutableRoot', manifest.images.immutableRoot,
         manifest.inventoryPins.immutableRoot, rootLayout, manifest.components)) {
     return result('BOOT_COMPOSITION_REJECTED');
+  }
+  if (images) {
+    try {
+      for (const path of ['/init', ...rootExecutables]) verifyHydrogenGuestElf(executables.get(path), pageSize);
+    } catch {
+      return result('GUEST_ELF_REJECTED');
+    }
   }
   return result('SYNTHETIC_BOOT_COMPOSITION_MATCHED', { manifestDigest: plan.pins.artifactManifest });
 }

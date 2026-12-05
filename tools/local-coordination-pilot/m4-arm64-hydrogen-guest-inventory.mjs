@@ -52,7 +52,7 @@ function rootMode(mode, uid, gid) {
 
 // One raw newc archive. The Linux initramfs format permits additional archive
 // variants and concatenation. This fixture profile has one unambiguous tree.
-export function readHydrogenInitramfsInventory(bytes) {
+export function readHydrogenInitramfsInventory(bytes, observeFile) {
   const image = imageCopy(bytes);
   const paths = new Map([['', 'directory']]);
   const inodeIds = new Set();
@@ -101,6 +101,7 @@ export function readHydrogenInitramfsInventory(bytes) {
     const row = entry(path, directory ? 'directory' : 'file', permissions, uid, gid, size, directory ? null : hash(data));
     paths.set(row.path, row.type);
     entries.push(row);
+    if (!directory && observeFile) observeFile(path, Buffer.from(data));
   }
 }
 
@@ -156,7 +157,7 @@ function checkCoverage(ranges, start, end) {
 
 // Little-endian SquashFS 4.0 with gzip/zlib or stored blocks. The fixture
 // profile has basic inodes, no fragments, exports, xattrs or shared data.
-export function readHydrogenSquashfsInventory(bytes) {
+export function readHydrogenSquashfsInventory(bytes, observeFile) {
   const image = imageCopy(bytes);
   requireInventory(image.length >= squashHeaderSize && image.readUInt32LE(0) === 0x73717368 &&
     image.readUInt16LE(20) === 1 && image.readUInt16LE(28) === 4 && image.readUInt16LE(30) === 0);
@@ -201,6 +202,7 @@ export function readHydrogenSquashfsInventory(bytes) {
     const blocks = slice(inodes.data, at + 32, blockCount * 4);
     inodeRanges.push([at, at + 32 + blocks.length]);
     const digest = createHash('sha256');
+    const payloads = [];
     let position = start;
     let remaining = size;
     for (let index = 0; index < blockCount; index++) {
@@ -212,11 +214,13 @@ export function readHydrogenSquashfsInventory(bytes) {
       const data = header & 0x1000000 ? stored : inflate(stored, expected);
       requireInventory(data.length === expected);
       digest.update(data);
+      if (observeFile) payloads.push(data);
       dataRanges.push([position, position + length]);
       position += length;
       remaining -= expected;
     }
     entries.push(entry(path, 'file', mode, uid, gid, size, digest.digest('hex')));
+    if (observeFile) observeFile(path, Buffer.concat(payloads, size));
   }
 
   function visit(block, within, path, parent, expectedType, expectedNumber) {

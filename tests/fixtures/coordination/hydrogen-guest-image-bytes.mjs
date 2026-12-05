@@ -123,3 +123,42 @@ export function squashfsFixture(entries, { compressed = false } = {}) {
 
   return Buffer.concat([header, ...data, inodeTable, directoryTable, idTable, idIndex]);
 }
+
+export function hydrogenKernelConfigFixture() {
+  return Buffer.from([
+    '# Synthetic Linux 6.12 ARM64 profile fixture',
+    ...['ARM64', '64BIT', 'MMU', 'BINFMT_ELF', 'BLK_DEV_INITRD', 'BLOCK', 'SQUASHFS', 'SQUASHFS_ZLIB',
+      'VIRTIO', 'VIRTIO_BLK', 'VSOCKETS', 'VIRTIO_VSOCKETS', 'NET', 'INET', 'NET_NS', 'VETH',
+      'NETFILTER', 'NF_TABLES', 'NF_TABLES_IPV4', 'ARM64_4K_PAGES'].map(name => `CONFIG_${name}=y`),
+    ...['MODULES', 'DEBUG_FS', 'VT', 'VIRTIO_NET'].map(name => `# CONFIG_${name} is not set`),
+    'CONFIG_CMDLINE=""', 'CONFIG_INITRAMFS_SOURCE=""', '',
+  ].join('\n'));
+}
+
+// Inert ELF-shaped bytes. The load contains a marker, with no runnable code.
+export function hydrogenElfFixture(marker = 'FIXTURE') {
+  const bytes = Buffer.alloc(256);
+  bytes.writeUInt32BE(0x7f454c46);
+  bytes[4] = 2;
+  bytes[5] = 1;
+  bytes[6] = 1;
+  bytes.writeUInt16LE(2, 16);
+  bytes.writeUInt16LE(183, 18);
+  bytes.writeUInt32LE(1, 20);
+  bytes.writeBigUInt64LE(0x4000f0n, 24);
+  bytes.writeBigUInt64LE(64n, 32);
+  bytes.writeUInt16LE(64, 52);
+  bytes.writeUInt16LE(56, 54);
+  bytes.writeUInt16LE(2, 56);
+  bytes.writeUInt32LE(1, 64);
+  bytes.writeUInt32LE(5, 68);
+  bytes.writeBigUInt64LE(0x400000n, 80);
+  bytes.writeBigUInt64LE(BigInt(bytes.length), 96);
+  bytes.writeBigUInt64LE(BigInt(bytes.length), 104);
+  bytes.writeBigUInt64LE(0x10000n, 112);
+  bytes.writeUInt32LE(0x6474e551, 120);
+  bytes.writeUInt32LE(6, 124);
+  bytes.writeBigUInt64LE(16n, 168);
+  bytes.write(marker, 176);
+  return bytes;
+}

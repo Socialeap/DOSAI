@@ -132,16 +132,40 @@ image SHA-256 and the SHA-256 of each decoded regular file.
 Both readers limit image size to 16 MiB and inventory size to 256 entries.
 SquashFS also caps metadata blocks and total decoded file bytes. They reject
 unsafe or duplicate names and unsupported entry types. No files are unpacked,
-images mounted, or guest code executed. The checks establish fixture byte and
-inventory consistency. Kernel behavior, guest executable architecture, and
-runtime admission retain their own gates. Matching evidence still returns `HOLD`.
+images mounted, or guest code executed.
+
+### Kernel configuration and ARM64 ELF
+
+The image route also checks the pinned fixture configuration as generated
+Kconfig text. It requires built-in ARM64 direct-boot, SquashFS/zlib, virtio
+block and socket, network namespace, veth, and IPv4 nftables support. It
+requires explicit disabled settings for modules, debugfs, VT, and virtio
+network. Conflicting settings, built-in boot arguments or initramfs sources,
+and enabled debug, user namespace, or alternate execution controls hold the
+check. One configured ARM64 page size governs the ELF load checks. The
+accepted P3 kernel profile retains its separate network-stack hold.
+[Linux ARM64 Kconfig](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/Kconfig) ·
+[Linux virtio socket Kconfig](https://github.com/torvalds/linux/blob/v6.12/net/vmw_vsock/Kconfig) ·
+[Linux IPv4 netfilter Kconfig](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/netfilter/Kconfig)
+
+The image readers provide in-memory copies of the installed `/init` and root
+executable bytes after hashing them. Each pinned guest executable must be
+little-endian AArch64 ELF64, with a static `ET_EXEC` layout, bounded segments,
+a file-backed executable entry, and a declared non-executable stack. The
+checker rejects interpreters, dynamic headers, overlapping load pages and
+writable executable loads. The policy file stays data. These are fixture
+format and composition checks. They establish no boot behavior, effective
+kernel policy, or executable admission. Matching evidence returns `HOLD`.
+[Arm AArch64 ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) ·
+[System V ELF program headers](https://refspecs.linuxfoundation.org/elf/gabi4+/ch5.pheader.html)
 
 Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
 with pinned Node 24.18.0.
 
 ```sh
 "$node_binary" --test tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs \
-  tests/coordination/m4-arm64-hydrogen-guest-inventory.test.mjs
+  tests/coordination/m4-arm64-hydrogen-guest-inventory.test.mjs \
+  tests/coordination/m4-arm64-hydrogen-guest-binaries.test.mjs
 ```
 
 On-device work stays on hold while approved boot artifacts or launch
