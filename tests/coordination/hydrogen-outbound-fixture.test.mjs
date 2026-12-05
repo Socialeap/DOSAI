@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { createHydrogenOutboundFixture } from '../../tools/local-coordination-pilot/hydrogen-outbound-fixture.mjs';
 import { hydrogenApiReviewRequest } from '../../tools/local-coordination-pilot/hydrogen-api-review.mjs';
+import { openHydrogenReservationFixture } from '../../tools/local-coordination-pilot/hydrogen-reservation-fixture.mjs';
 
 const epoch = 1_800_000_000_000;
 const candidateCommit = 'a'.repeat(40);
@@ -19,10 +24,10 @@ function evidence() {
   };
 }
 
-function makeFixture(record = evidence()) {
+function makeFixture(record = evidence(), reservation) {
   let time = epoch;
   const fixture = createHydrogenOutboundFixture({
-    candidateCommit, observe: () => Buffer.from(JSON.stringify(record)), now: () => time,
+    candidateCommit, observe: () => Buffer.from(JSON.stringify(record)), now: () => time, reservation,
   });
   return { fixture, record, setTime(value) { time = value; } };
 }
@@ -47,6 +52,103 @@ test('binds one mock reservation to the exact synthetic request, executable cand
   });
   assert.throws(() => fixture.reserve(digest, signal), /missing or mismatched/);
   assert.throws(() => fixture.prepare(), /already used/);
+});
+
+function privateDirectory(t) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'dosai-hydrogen-reservation-')));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test('a recorded offline reservation survives close and blocks even a newly approved attempt', t => {
+  const directory = privateDirectory(t);
+  const reservation = openHydrogenReservationFixture(directory, { initialize: true });
+  const signal = new AbortController().signal;
+  let prior;
+  try {
+    const { fixture } = makeFixture(evidence(), reservation);
+    prior = fixture.prepare();
+    assert.deepEqual(fixture.reserve(prior.digest, signal), {
+      status: 'OFFLINE_RESERVATION_RECORDED', planDigest: prior.digest, executionPermitted: false,
+    });
+  } finally {
+    reservation.close();
+  }
+  const reopened = openHydrogenReservationFixture(directory);
+  try {
+    assert.equal(reopened.reserve(prior.digest), false);
+    const { fixture } = makeFixture(evidence(), reopened);
+    const fresh = fixture.prepare();
+    assert.notEqual(fresh.digest, prior.digest);
+    assert.throws(() => fixture.reserve(fresh.digest, signal), /already closed/);
+  } finally {
+    reopened.close();
+  }
+});
+
+test('Stop persists before a reservation and revokes a later attempt across connections', t => {
+  const directory = privateDirectory(t);
+  const first = openHydrogenReservationFixture(directory, { initialize: true });
+  try {
+    const { fixture } = makeFixture(evidence(), first);
+    fixture.prepare();
+    fixture.stop();
+    fixture.stop();
+  } finally {
+    first.close();
+  }
+  const restarted = openHydrogenReservationFixture(directory);
+  try {
+    const { fixture } = makeFixture(evidence(), restarted);
+    assert.throws(() => fixture.reserve(fixture.prepare().digest, new AbortController().signal), /already closed/);
+  } finally {
+    restarted.close();
+  }
+});
+
+test('concurrent workers can commit only one offline reservation', { timeout: 8000 }, async t => {
+  const directory = privateDirectory(t);
+  openHydrogenReservationFixture(directory, { initialize: true }).close();
+  const moduleUrl = new URL('../../tools/local-coordination-pilot/hydrogen-reservation-fixture.mjs', import.meta.url).href;
+  const barrier = new SharedArrayBuffer(4);
+  const workers = ['1', '2'].map(digit => new Worker(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    const { directory, moduleUrl, digest, barrier } = workerData;
+    const { openHydrogenReservationFixture } = await import(moduleUrl);
+    const store = openHydrogenReservationFixture(directory);
+    const ready = new Int32Array(barrier);
+    try {
+      if (Atomics.add(ready, 0, 1) === 0) Atomics.wait(ready, 0, 1, 4000);
+      else Atomics.notify(ready, 0);
+      parentPort.postMessage(store.reserve(digest));
+    } finally {
+      store.close();
+    }
+  `, { eval: true, workerData: { directory, moduleUrl, barrier, digest: digit.repeat(64) } }));
+  const results = await Promise.all(workers.map(worker => new Promise((resolve, reject) => {
+    let accepted;
+    worker.once('message', value => { accepted = value; });
+    worker.once('error', reject);
+    worker.once('exit', code => {
+      if (code === 0 && typeof accepted === 'boolean') resolve(accepted);
+      else reject(new Error('Offline reservation worker failed.'));
+    });
+  })));
+  assert.deepEqual(results.sort(), [false, true]);
+});
+
+test('reopening rejects missing, damaged or redirected storage', t => {
+  const directory = privateDirectory(t);
+  assert.throws(() => openHydrogenReservationFixture(directory), { code: 'ENOENT' });
+  const path = join(directory, 'hydrogen-offline-reservation.sqlite');
+  writeFileSync(path, 'synthetic invalid database', { mode: 0o600 });
+  assert.throws(() => openHydrogenReservationFixture(directory));
+  assert.throws(() => openHydrogenReservationFixture(directory, { initialize: true }), { code: 'EEXIST' });
+  rmSync(path);
+  const target = join(directory, 'unrelated');
+  writeFileSync(target, 'keep', { mode: 0o600 });
+  symlinkSync(target, path);
+  assert.throws(() => openHydrogenReservationFixture(directory), /custody rejected/);
 });
 
 test('rejects paid or unverified scopes, mismatched project keys, and raw secret fields', () => {

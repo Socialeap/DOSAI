@@ -45,10 +45,16 @@ cancelled, and uncertain attempts exhaust the grant. Stop revokes admission,
 cancels local I/O, and rejects late results. An already dispatched remote
 request can finish after local cancellation.
 
-The offline fixture checks the immutable plan, scope drift, expiry,
-simulation of one reservation, and Stop. Its input facts and approval
-digest are synthetic. The result carries `executionPermitted: false` and has
-no way to access credentials or send an HTTP request. Durable grants, trusted
-project and quota readback, TLS transport confinement, and the signed-in Codex
-spend check are future acceptance evidence. The Antigravity ACP and native
-builder gates remain independent.
+The offline fixture checks the immutable plan, scope drift, expiry, and
+Stop. A dedicated owner-only SQLite fixture can record one terminal
+disposition in its directory. Reservation or Stop commits before it is
+acknowledged. Reopen the same fixture to reject later attempts, including
+fresh synthetic approvals. A missing or unrecognized database blocks reopening.
+
+The result carries `executionPermitted: false` and contains only synthetic
+facts and a plan digest. This local storage proof assumes custody of the
+same fixture directory. Live authorization still requires canonical,
+audited grants, trusted project and quota readback, TLS transport confinement,
+and a signed-in Codex spend check. Google privilege verification applies
+when enrolling a real credential. The offline fixture uses no credentials,
+and the Antigravity ACP and native-builder gates remain independent.
