@@ -58,11 +58,10 @@ Run the suite on the repository's pinned Node 24.18.0 with the Mac workload gate
 "$HOME/.local/bin/codex-heavy" "$node_binary" --test tests/coordination/hydrogen-provider-boundary.test.mjs
 ```
 
-These readback tests establish fixture behavior. Only consider a separately
-approved synthetic on-device qualification if a
-pinned ARM64 guest and boundary can be supplied without paid activity. That
-later test must independently observe wrong-peer denial, denied credential
-reads, and complete teardown on the exact host. Hold if any gate lacks proof.
+These readback tests establish fixture behavior. The
+[source-only M4 qualification plan](m4-arm64-hydrogen-broker-qualification-v1.md)
+defines the artifact, topology, approval, and evidence gates for a separately
+authorized synthetic on-device test. Hold if any gate lacks proof.
 
 The M4 candidate satisfies no native x86-64 builder requirement. Builder
 independence, single-mount and writer exclusion remain governed separately.

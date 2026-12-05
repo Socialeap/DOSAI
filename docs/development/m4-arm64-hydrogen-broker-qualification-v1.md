@@ -1,0 +1,88 @@
+# M4 synthetic ARM64 Hydrogen broker qualification v1
+
+**Source-only plan. On-device qualification is on hold.**
+
+Base `7715a0e3987afac1e0586f9c03b1266fd44a72d3` includes PR #136. Its
+[offline tests](../../tests/coordination/hydrogen-provider-boundary.test.mjs)
+validate the policy, custody, and Stop readbacks with synthetic inputs. A
+later device test would establish whether the M4 can reproduce those
+observations with the actual Linux kernel and process boundary. This plan
+authorizes no VM, listener, build, provisioning, host configuration change,
+activation, credentials, paid activity, or provider request.
+
+## Go/no-go before seeking device approval
+
+| Gate | Required evidence |
+| --- | --- |
+| Target and launcher | Pin the physical M4 and exact macOS build, native arm64 helper, signature, entitlement set, and configuration digest. Verify virtualization support in the helper's launch context. The existing ad hoc-signed probe established configuration inspection only. Missing support or a required paid entitlement holds the run. [M4 configuration evidence](p3-execution-service-boundary-evidence.md) |
+| Guest artifact and authority | Require a reviewed, reproducible ARM64 artifact set and supply-chain record. Pin the kernel, initramfs, immutable root, boot arguments, supervisor, connector, broker, responder, observer, and watchdog. Verify boot composition against those digests. The current v2 guest artifact schema fixes runtime eligibility to false. A reviewed successor must explicitly admit this exact synthetic profile before a VM starts. An opaque image, runtime download, or source fixture cannot supply that admission. [Guest schema v2](../architecture/schemas/v2/guest-artifact-manifest.schema.json) · [ADR 0015](../decisions/0015-reproducible-linux-guest-supply-chain.md) |
+| Scope and recovery | Review a single-use plan for one disposable VM on the M4 using the shared Mac workload gate. Pin the case sequence, CPU, RAM, disk and output ceilings, lifetime, per-case deadlines, and maximum teardown time. Name the helper that owns the VM handle and the independent Stop path. Establish a clean scoped baseline. [ADR 0003](../decisions/0003-execution-isolation-cancellation-and-watchdog.md) · [ADR 0014](../decisions/0014-linux-microvm-isolation-backend.md) |
+| Local approval | After the preceding gates pass, seek fresh owner approval for that exact synthetic plan, including its internal responders and rollback. Bind the approval to the plan digest, artifact set, target, attempt, and expiry, then durably reserve it before VM creation. Declined, expired, reused, or mismatched approval holds launch. The proposal and offline tests grant no execution authority. [ADR 0002](../decisions/0002-typed-operations-policy-and-grants.md) |
+
+## Proposed guest-only boundary
+
+- Configure zero virtual network devices, no NAT or bridge, and no shared
+  folders, login, clipboard, or host credential access. Use one private
+  virtio socket control channel for typed authenticated operations and
+  receipts. Bind it to the staged instance and attempt with freshness and
+  replay checks. A socket address alone conveys no identity or authority.
+  [Apple virtio socket configuration](https://developer.apple.com/documentation/virtualization/vzvirtiosocketdeviceconfiguration) ·
+  [ADR 0006](../decisions/0006-authenticated-packet-transport.md)
+- Keep traffic inside the guest. A supervisor-owned Linux network namespace
+  routes one isolated connector to a synthetic peer namespace over guest-only
+  virtual links. Use `192.0.2.44:443/TCP` as the permitted endpoint and ready
+  in-guest synthetic decoys for the wrong-address and wrong-port checks. Use
+  a fixed test hostname and per-run synthetic TLS trust material. Use zero
+  DNS, external routes, or provider forwarding in this proof.
+  [Linux network namespaces](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) ·
+  [Netfilter policy reference](https://netfilter.org/projects/nftables/manpage.html)
+- The trusted supervisor alone applies the default-deny policy and exposes
+  the path after independent readback. The connector has zero credential
+  access. A separate, non-admin broker receives one authenticated socket
+  handoff. It cannot dial independently. The connector releases its copy
+  before any credential operation. A memory-only, clearly synthetic marker
+  is supplied through one supervisor-owned handle to the pinned broker.
+  The observer has readback authority for metadata and counters only. It
+  cannot configure policy, fetch the marker, or authorize a run.
+
+## One authorized sequence and required observations
+
+Run each listed case once under the approved plan. Give each request its own
+reservation, case identity and permit generation. The approved peer and
+decoys must be ready and observable before the deny cases. A missing route,
+inactive decoy, timeout, or broker self-report alone cannot prove denial.
+
+| Order | Check | Required observation |
+| --- | --- | --- |
+| 1 | Baseline | Read back native guest architecture, admitted boot identity, zero virtual network devices, exact guest links, workload identities, no ambient descriptors, and default-deny policy. Verify the independent observers and Stop path before opening a permit. |
+| 2 | Exact peer | Read back one fresh IPv4/TCP permit for the approved peer before exposing the connector path. The allowed peer sees a connection. Wrong address and wrong port are denied with kernel counter evidence correlated to the case, while the corresponding decoys see no connection from the connector. Confirm an alternate route and policy writes by the workload are unavailable. |
+| 3 | TLS and handoff | At the approved tuple, present an untrusted test certificate and verify zero marker use. With the approved test identity, require TLS 1.3, exact peer and hostname, one authenticated transfer, and connector-copy absence. Read back the same live policy generation again before use. Changed or expired policy holds the attempt. |
+| 4 | Custody | Verify a wrong broker identity and a replaced broker cannot access the handle. Check denial for the connector and an unrelated test process across the agreed file, descriptor, and process read surfaces. The pinned broker uses the synthetic marker once on the held connection and only the known sanitized reply reaches the coordinator. Record no marker or key bytes. |
+| 5 | Stop | While the synthetic responder holds a reply, the local operator presses Stop. Observe revocation before further use, permit retirement, owned socket closure and responder disconnect before the reply is released. Reject a queued completion or replay for the revoked attempt without reopening the transport. A bounded watchdog owns the stop path if the broker stalls or the coordinator loses contact. |
+| 6 | Teardown | Obtain independent guest readback of socket, permit, marker-handle, listener, and case-resource absence. Stop and dispose of the exact VM. Independently read back VM, control-channel, helper-owned resources and temporary-storage absence at the host. Compare to the baseline for unrelated state. Missing guest readback remains uncertain even if the host destroyed the VM. |
+
+Any unexpected allow, identity or policy drift, unrelated state change, lost
+observer, expired budget, or uncertain cleanup ends the sequence. Block new
+authority and retire only the owned resources. Preserve the terminal evidence
+and hold reuse pending reconciliation. No retries or host fallback.
+
+## Evidence and next source increment
+
+Record a bounded receipt with the approved digest and redacted host/guest
+identities, artifact and policy digests, case IDs, observed kernel verdicts,
+allowed and denied result counts, Stop ordering, and guest and host cleanup
+verdicts. Store it in ignored local evidence. Export no marker, trust private
+key, raw packet, personal path, or credential material. A pass applies only
+to the pinned M4 synthetic boundary. Provider routing, real credential
+enrollment and custody, and live execution retain separate gates.
+
+The immediate source-only handoff is a versioned preflight and receipt
+contract with inert missing-pin, drift, and incomplete-cleanup fixtures.
+On-device work stays on hold while approved boot artifacts or launch
+authority are missing. The M4 VM cannot supply independent native x86-64
+builder, single-mount, or writer-exclusion evidence. Keep those gates, the
+disposable-login hold, and PRs #52/#53 in draft. Any later live review still
+requires the exact Journal AI scope and Free tier quota, included-only Codex
+with paid fallback blocked, verified $0 spend, and fresh explicit local
+approval. [ADR 0018](../decisions/0018-native-linux-independent-builders.md) ·
+[Hydrogen boundary and spend prerequisites](hydrogen-outbound-boundary.md#credential-and-spend-prerequisites)
