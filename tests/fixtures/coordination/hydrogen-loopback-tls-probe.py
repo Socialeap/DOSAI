@@ -1,14 +1,17 @@
 """Exercise HTTPS over a single disposable loopback port on Apple silicon."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import platform
+import re
 import runpy
 import select
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -17,12 +20,15 @@ import threading
 
 
 HERE = Path(__file__).resolve().parent
-PILOT = HERE.parents[2] / 'tools/local-coordination-pilot'
+REPO = HERE.parents[2]
+PILOT = REPO / 'tools/local-coordination-pilot'
 DASHBOARD = runpy.run_path(str(PILOT / 'dashboard-client-startup.py'))
 STARTUP = DASHBOARD['startup']
 CANARY = runpy.run_path(str(HERE / 'offline-native-cli-probe.py'))['CANARY']
+RESERVATION_CANARY = CANARY + "\ndenied(() => fs.closeSync(fs.openSync(outside, 'r+')));"
 HOST = 'generativelanguage.googleapis.com'
 ROUTE = '/v1beta/models/gemini-4-hydrogen:generateContent'
+DISPATCH_CASES = frozenset(('success', 'hostname', 'untrusted', 'redirect', 'invalid_finding', 'oversized', 'stop'))
 REPLY = json.dumps({
     'candidates': [{'finishReason': 'STOP', 'content': {
         'role': 'model', 'parts': [{'text': '{"finding":"missing_validation"}'}],
@@ -48,6 +54,29 @@ def certificate(root, host):
     return cert, key
 
 
+def disposition(directory):
+    db = directory / 'hydrogen-offline-reservation.sqlite'
+    with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=1)) as reader:
+        return reader.execute('SELECT state, plan_digest FROM disposition WHERE slot = 1').fetchone()
+
+
+def stage_sender(home):
+    home.mkdir(mode=0o700)
+    for child in ('config', 'tmp', 'work', 'reservations'):
+        (home / child).mkdir(mode=0o700)
+    modules = (
+        'hydrogen-sender-fixture.mjs', 'hydrogen-reservation-fixture.mjs', 'hydrogen-outbound-fixture.mjs',
+        'hydrogen-api-review.mjs', 'antigravity-sdk-fixture.mjs', 'managed-turn.mjs', 'broker.mjs',
+    )
+    sources = [PILOT / name for name in modules] + [
+        REPO / 'src/contracts/strict-json.ts', HERE / 'hydrogen-loopback-sender.mjs',
+    ]
+    for source in sources:
+        destination = home / 'work' / source.relative_to(REPO)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+
+
 class Receiver(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -64,6 +93,8 @@ class Receiver(BaseHTTPRequestHandler):
                     'Transfer-Encoding' not in self.headers and
                     self.connection.version() == 'TLSv1.3' and
                     self.rfile.read(len(server.payload)) == server.payload, 'REQUEST_REJECTED')
+            require(server.digest is not None and disposition(server.directory) == ('reserved', server.digest),
+                    'HTTP_REACHED_RECEIVER_WITHOUT_DURABLE_RESERVATION')
             server.requests += 1
             server.received.set()
             if server.case == 'stop':
@@ -72,6 +103,8 @@ class Receiver(BaseHTTPRequestHandler):
                 return
             status = 307 if server.case == 'redirect' else 200
             body = b'x' * (16 * 1024 + 1) if server.case == 'oversized' else REPLY
+            if server.case == 'invalid_finding':
+                body = REPLY.replace(b'missing_validation', b'unknown_finding')
             self.send_response(status)
             if status == 307:
                 self.send_header('Location', f'https://127.0.0.1:{server.decoy_port}/redirect')
@@ -80,13 +113,14 @@ class Receiver(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(body)
-        except (OSError, STARTUP.Hold):
+        except (OSError, sqlite3.Error, STARTUP.Hold):
             server.failed.set()
 
 
 class LoopbackServer(ThreadingHTTPServer):
-    def __init__(self, case, payload, decoy_port, cert, key):
+    def __init__(self, case, payload, decoy_port, cert, key, directory):
         self.case, self.payload, self.decoy_port = case, payload, decoy_port
+        self.directory, self.digest = directory, None
         self.received = threading.Event()
         self.disconnected = threading.Event()
         self.failed = threading.Event()
@@ -121,12 +155,18 @@ def serving(server):
 
 def qualify(case, expected, root, node, payload, pair, ca):
     home = root / 'codex'
-    (home / 'work' / 'authority.pem').write_bytes(ca.read_bytes())
+    work = home / 'work'
+    sender_home = root / 'sender'
+    directory = sender_home / 'reservations' / ('success' if case == 'replay' else case)
+    if case != 'replay':
+        directory.mkdir(mode=0o700)
+    previous = disposition(directory) if case == 'replay' else None
+    (work / 'authority.pem').write_bytes(ca.read_bytes())
     with socket.socket() as decoy:
         decoy.bind(('127.0.0.1', 0))
         decoy.listen(1)
         port = decoy.getsockname()[1]
-        with LoopbackServer(case, payload, port, *pair) as server, serving(server):
+        with LoopbackServer(case, payload, port, *pair, directory) as server, serving(server):
             allowed = str(server.server_port)
 
             def profile(binary, directory):
@@ -136,22 +176,57 @@ def qualify(case, expected, root, node, payload, pair, ca):
             def launch(args):
                 return STARTUP.scoped_process(node, 'codex', home, args, profile=profile, own_session=True)
 
-            with launch(['-e', CANARY, allowed, str(port), str(root / 'outside')]) as child:
-                require(child.wait(timeout=5) == 0, 'SCOPED_FENCE_REJECTED')
-                STARTUP.require_group_absent(child.pid)
-            with launch([str(home / 'work' / 'client.cjs'), allowed]) as child:
-                if case == 'stop':
-                    DASHBOARD['wait_for_worker'](child, node)
-                    require(server.received.wait(5), 'STOP_REQUEST_NOT_OBSERVED')
-                    STARTUP.terminate_ready(child, node)
-                    STARTUP.wait_for_cancellation(child, (-15,))
-                    require(server.disconnected.wait(3), 'STOP_DISCONNECT_NOT_OBSERVED')
-                else:
-                    require(child.wait(timeout=5) == 0, 'TLS_CLIENT_REJECTED')
-                STARTUP.require_group_absent(child.pid)
-                require(child.stdout.read(128) == expected, 'TLS_RECEIPT_REJECTED')
-            expected_requests = 0 if case in ('hostname', 'untrusted') else 1
+            sender_path = sender_home / 'work' / (HERE / 'hydrogen-loopback-sender.mjs').relative_to(REPO)
+            with STARTUP.scoped_process(node, 'codex', sender_home,
+                                        ['-e', STARTUP.CANARY, allowed, str(work / 'fixture.json')],
+                                        own_session=True) as canary:
+                require(canary.wait(timeout=5) == 0, 'SENDER_FENCE_REJECTED')
+                STARTUP.require_group_absent(canary.pid)
+            with STARTUP.scoped_process(node, 'codex', sender_home, [str(sender_path), case, str(directory)],
+                                        own_session=True) as sender, closing(
+                    STARTUP.read_messages(sender, lines=True, timeout=12)) as messages:
+                DASHBOARD['wait_for_worker'](sender, node)
+                prompt = next(messages, {})
+                require(isinstance(prompt, dict) and set(prompt) == {'planDigest'} and
+                        isinstance(prompt['planDigest'], str) and re.fullmatch(r'[0-9a-f]{64}', prompt['planDigest']),
+                        'APPROVAL_PROMPT_REJECTED')
+                require(disposition(directory) == previous, 'RESERVATION_CHANGED_BEFORE_APPROVAL')
+                # The canary targets the live reservation file. Only the sender may read or write it.
+                db = directory / 'hydrogen-offline-reservation.sqlite'
+                with launch(['-e', RESERVATION_CANARY, allowed, str(port), str(db)]) as canary:
+                    require(canary.wait(timeout=5) == 0, 'SCOPED_FENCE_REJECTED')
+                    STARTUP.require_group_absent(canary.pid)
+                server.digest = prompt['planDigest']
+                approval_digest = server.digest
+                if case == 'mismatch':
+                    approval_digest = ('1' if approval_digest[0] == '0' else '0') + approval_digest[1:]
+                decision = 'DENY' if case == 'decline' else {'planDigest': approval_digest}
+                STARTUP.send(sender, decision)
+                if case in DISPATCH_CASES:
+                    require(next(messages, {}) == {'dispatch': sha256(payload).hexdigest()} and
+                            disposition(directory) == ('reserved', server.digest), 'DISPATCH_WITHOUT_RESERVATION')
+                    with launch([str(work / 'client.cjs'), allowed]) as child:
+                        if case == 'stop':
+                            DASHBOARD['wait_for_worker'](child, node)
+                            require(server.received.wait(3), 'STOP_REQUEST_NOT_OBSERVED')
+                            sender.stdin.close()
+                            STARTUP.terminate_ready(child, node)
+                            STARTUP.wait_for_cancellation(child, (-15,))
+                            require(not child.stdout.read(1) and server.disconnected.wait(3),
+                                    'STOP_DISCONNECT_NOT_OBSERVED')
+                        else:
+                            replies = list(STARTUP.read_messages(child, lines=True, timeout=3))
+                            require(child.wait(timeout=3) == 0 and len(replies) == 1, 'TLS_CLIENT_REJECTED')
+                            STARTUP.send(sender, replies[0])
+                        STARTUP.require_group_absent(child.pid)
+                require(list(messages) == [{'status': expected}], 'TLS_RECEIPT_REJECTED')
+                require(sender.wait(timeout=3) == 0, 'SENDER_DID_NOT_EXIT')
+                STARTUP.require_group_absent(sender.pid)
+            expected_requests = int(case in DISPATCH_CASES and case not in ('hostname', 'untrusted'))
             require(not server.failed.is_set() and server.requests == expected_requests, 'HTTP_REQUEST_COUNT_REJECTED')
+            terminal = ('stopped', None) if case in ('decline', 'mismatch', 'drift') else ('reserved', server.digest)
+            require(disposition(directory) == (previous if case == 'replay' else terminal),
+                    'DURABLE_DISPOSITION_REJECTED')
             require(not select.select([decoy], [], [], 0)[0], 'OFF_PORT_CONNECTION_OBSERVED')
 
 
@@ -162,8 +237,8 @@ def main(node_path):
         root = Path(scratch)
         node = STARTUP.stage_pinned_executable(node_path, root, STARTUP.PINS[2])
         STARTUP.prepare(root)
-        (root / 'outside').write_text('synthetic')
         work = root / 'codex' / 'work'
+        stage_sender(root / 'sender')
         shutil.copyfile(HERE / 'hydrogen-loopback-client.cjs', work / 'client.cjs')
         source = json.dumps((PILOT / 'hydrogen-api-review.mjs').as_uri())
         code = f'import {{hydrogenApiReviewRequest as request}} from {source}; process.stdout.write(request.body);'
@@ -175,12 +250,17 @@ def main(node_path):
         valid = certificate(root, HOST)
         wrong = certificate(root, 'wrong.fixture.invalid')
         cases = (
-            ('success', b'TLS_1_3_REVIEW_RECEIVED\n', valid, valid[0]),
-            ('hostname', b'HOSTNAME_REJECTED\n', wrong, wrong[0]),
-            ('untrusted', b'UNTRUSTED_CERT_REJECTED\n', valid, wrong[0]),
-            ('redirect', b'REDIRECT_REJECTED\n', valid, valid[0]),
-            ('oversized', b'OVERSIZED_REJECTED\n', valid, valid[0]),
-            ('stop', b'', valid, valid[0]),
+            ('success', 'TLS_1_3_REVIEW_RECEIVED', valid, valid[0]),
+            ('replay', 'RESERVATION_CLOSED', valid, valid[0]),
+            ('decline', 'APPROVAL_DECLINED', valid, valid[0]),
+            ('mismatch', 'APPROVAL_MISMATCH', valid, valid[0]),
+            ('drift', 'EVIDENCE_REJECTED', valid, valid[0]),
+            ('hostname', 'HOSTNAME_REJECTED', wrong, wrong[0]),
+            ('untrusted', 'UNTRUSTED_CERT_REJECTED', valid, wrong[0]),
+            ('redirect', 'HTTP_REJECTED', valid, valid[0]),
+            ('invalid_finding', 'FINDING_REJECTED', valid, valid[0]),
+            ('oversized', 'OVERSIZED_REJECTED', valid, valid[0]),
+            ('stop', 'STOPPED', valid, valid[0]),
         )
         for case, expected, pair, ca in cases:
             try:
@@ -197,5 +277,5 @@ if __name__ == '__main__':
         main(sys.argv[1])
     except STARTUP.Hold as error:
         sys.exit(f'HOLD. {error}')
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
         sys.exit('HOLD. Loopback fixture setup or cleanup failed.')
