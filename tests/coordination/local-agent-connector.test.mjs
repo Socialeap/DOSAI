@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,14 +7,15 @@ import test from 'node:test';
 import { openProject } from '../../tools/coordination-prototype/project-store.mjs';
 import { createPilotBroker } from '../../tools/local-coordination-pilot/broker.mjs';
 import { openMcpSession } from '../../tools/local-coordination-pilot/mcp-session.mjs';
+import { runLocalMcpFixtureReview } from '../../tools/local-coordination-pilot/local-mcp-fixture-runner.mjs';
 
 const roles = { lead: 'codex', review: 'claude', test: 'carbon' };
 const encode = value => Buffer.from(JSON.stringify(value));
 
-function projectFixture(t) {
+function projectFixture(t, options) {
   const root = mkdtempSync(join(tmpdir(), 'dosai-pilot-test-'));
   const path = join(root, 'project.sqlite');
-  const project = openProject(path);
+  const project = openProject(path, options);
   project.start(roles);
   t.after(() => {
     project.close();
@@ -86,38 +85,32 @@ test('two bound clients exchange assignments, progress and results through their
 });
 
 test('two isolated fixture processes pick up and complete one assignment without relaying messages', { timeout: 5000 }, async t => {
-  const { project } = projectFixture(t);
+  const { project } = projectFixture(t, { mode: 'local-mcp-review' });
   const broker = createPilotBroker(project);
-  const program = new URL('../fixtures/coordination/pilot-client.mjs', import.meta.url);
-  const children = [['codex', 'lead'], ['claude', 'specialist']].map(([actor, role]) => {
-    const rpc = openMcpSession(broker.bind(actor));
-    const child = fork(program, [role], {
-      execArgv: [],
-      env: { PATH: '/usr/bin:/bin' },
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      signal: t.signal,
-    });
-    child.on('message', frame => {
-      if (typeof frame !== 'string') {
-        rpc.close();
-        child.kill();
-        return;
-      }
-      const answer = rpc.handle(Buffer.from(frame));
-      if (answer !== undefined) child.send(answer, error => { if (error) child.kill(); });
-    });
-    child.once('close', rpc.close);
-    return { child, closed: once(child, 'close') };
+  await runLocalMcpFixtureReview(broker, roles, { signal: t.signal, publish() {} });
+  const saved = project.snapshot();
+  assert.equal(saved.tasks.review.status, 'complete');
+  assert.deepEqual(saved.events.map(event => event.type), ['assignment', 'progress', 'result']);
+});
+
+test('only the bound local fixture lead can read the terminal result, once', t => {
+  const { project } = projectFixture(t, { mode: 'local-mcp-review' });
+  const broker = createPilotBroker(project);
+  const lead = client(broker, 'codex');
+  const specialist = client(broker, 'claude');
+  lead.initialize();
+  specialist.initialize();
+  const assigned = lead.call('dosai_assign_review', { expectedRevision: 0 });
+  const progress = specialist.call('dosai_report_review', { expectedRevision: assigned.revision, note: 'checking' });
+  const result = specialist.call('dosai_complete_review', {
+    expectedRevision: progress.revision, note: 'missing_validation',
   });
-  try {
-    assert.deepEqual(await Promise.all(children.map(({ closed }) => closed)), [[0, null], [0, null]]);
-    const saved = project.snapshot();
-    assert.equal(saved.tasks.review.status, 'complete');
-    assert.deepEqual(saved.events.map(event => event.type), ['assignment', 'progress', 'result']);
-  } finally {
-    for (const { child } of children) if (child.exitCode === null && child.signalCode === null) child.kill();
-    await Promise.allSettled(children.map(({ closed }) => closed));
-  }
+  assert.equal(specialist.invoke('dosai_read_project', {}).result.isError, true);
+  assert.equal(lead.invoke('dosai_assign_review', { expectedRevision: result.revision }).result.isError, true);
+  assert.deepEqual(lead.call('dosai_read_project'), result);
+  assert.equal(lead.invoke('dosai_read_project', {}).result.isError, true);
+  lead.rpc.close();
+  assert.throws(() => broker.bind('codex'), /rejected/);
 });
 
 test('claimed client name and extra role or project fields cannot grant tool authority', t => {

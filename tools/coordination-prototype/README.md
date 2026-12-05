@@ -56,6 +56,23 @@ accounts with included allowance and paid fallback disabled. Require fresh
 local approval of that exact live plan. The native-builder and private-beta
 release gates apply independently. See the [pilot contract](../local-coordination-pilot/README.md).
 
+### Mac-only coordination between two processes
+
+Use the managed launch command with `--local-mcp-review` and a fresh private
+directory. Approve **Run review** locally. The two stand-ins run as separate
+processes and use their own private channels to exchange MCP tool calls with
+the DOSAI broker. GPT Codex assigns the review. Claude Code reads its
+assignment, reports progress and submits the finding. Both see the committed
+checklist. Relaunch with the same directory to read the result from
+`local-mcp-review.sqlite`. **Stop session** revokes both process endpoints.
+
+This check runs entirely on macOS. It uses a fixed synthetic review and two
+repository-owned clients, with no provider calls or network listener. A
+signed-in app needs a separately qualified adapter for its actual execution
+location, even when its window is open on the Mac. Live spend verification
+and local approval remain required. The [native-builder pair](../../docs/decisions/0018-native-linux-independent-builders.md)
+qualifies reproducible Linux guest artifacts independently of this checklist.
+
 ### Codex → Hydrogen offline review
 
 From the repository root, open a dedicated Hydrogen review project.

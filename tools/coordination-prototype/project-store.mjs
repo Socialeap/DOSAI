@@ -18,7 +18,10 @@ function taskState(events, id) {
 }
 
 export function openProject(path, { mode = 'demo' } = {}) {
-  const applicationIds = { demo: 0x444f5341, 'managed-review': 0x44535231, 'antigravity-review': 0x44535232 };
+  const applicationIds = {
+    demo: 0x444f5341, 'managed-review': 0x44535231, 'antigravity-review': 0x44535232,
+    'local-mcp-review': 0x44535233,
+  };
   if (typeof mode !== 'string' || !Object.hasOwn(applicationIds, mode)) throw new Error('Unknown coordination mode.');
   // Each reviewed fixture uses its own database identity.
   const applicationId = applicationIds[mode];
@@ -73,7 +76,8 @@ export function openProject(path, { mode = 'demo' } = {}) {
 
   function rolesAllowed(roles) {
     return isRoleMap(roles) &&
-      (mode !== 'antigravity-review' || (roles.lead === 'codex' && roles.review === 'carbon'));
+      (mode !== 'antigravity-review' || (roles.lead === 'codex' && roles.review === 'carbon')) &&
+      (mode !== 'local-mcp-review' || (roles.lead === 'codex' && roles.review === 'claude'));
   }
 
   function read() {

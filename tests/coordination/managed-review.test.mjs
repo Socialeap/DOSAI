@@ -7,27 +7,96 @@ import test from 'node:test';
 
 import { openProject } from '../../tools/coordination-prototype/project-store.mjs';
 import { runManagedFixtureTurn } from '../../tools/local-coordination-pilot/managed-fixture-runner.mjs';
-import { createManagedReview } from '../../tools/local-coordination-pilot/managed-review.mjs';
+import { createLocalMcpFixtureReview, createManagedReview } from '../../tools/local-coordination-pilot/managed-review.mjs';
 import { managedTurn, maxTurnBytes, readManagedOutput } from '../../tools/local-coordination-pilot/managed-turn.mjs';
 import { mountDashboard } from '../fixtures/coordination/dashboard-dom.mjs';
 
 const scope = { mode: 'managed-review' };
+const localMcpScope = { mode: 'local-mcp-review' };
 const approved = async () => true;
 const claudeReply = structured_output => Buffer.from(JSON.stringify({
   type: 'result', subtype: 'success', is_error: false, structured_output,
 }));
 const steps = [['codex', 'assign'], ['claude', 'review'], ['codex', 'acknowledge']];
 
-function newProject(t) {
+function newProject(t, options = scope) {
   const directory = mkdtempSync(join(tmpdir(), 'dosai-managed-test-'));
   const path = join(directory, 'review.sqlite');
-  const project = openProject(path, scope);
+  const project = openProject(path, options);
   t.after(() => {
     project.close();
     rmSync(directory, { recursive: true, force: true });
   });
   return { project, path };
 }
+
+test('local MCP review requires approval and sends committed worker updates through the dashboard', async t => {
+  const { project, path } = newProject(t, localMcpScope);
+  const approvals = [];
+  const observed = new Set();
+  let observe;
+  let run;
+  const review = createLocalMcpFixtureReview(project, record => {
+    observe(record);
+    observed.add(nodes.get('state-claude').textContent);
+  }, {
+    confirm(plan, digest) {
+      approvals.push({ plan, digest });
+      return approvals.length === 2;
+    },
+  });
+  const { nodes } = mountDashboard({ dosaiProject: {
+    async view() { return review.view(); },
+    subscribe(observer) { observe = observer; },
+    run() { run = review.run(); return run; },
+    async stop() { return review.stop(); },
+  } });
+  await setImmediate();
+  nodes.get('run').trigger('click');
+  assert.equal((await run).phase, 'idle');
+  assert.deepEqual(project.snapshot().events, []);
+  await setImmediate();
+  nodes.get('run').trigger('click');
+  const finished = await run;
+  assert.equal(finished.phase, 'complete');
+  assert.equal(finished.notice, undefined);
+
+  assert.equal(approvals.length, 2);
+  assert.equal(approvals[1].plan.mode, 'offline-local-mcp-fixture');
+  assert.equal(approvals[1].plan.transport, 'private-process-ipc');
+  assert.equal(approvals[1].plan.externalCostLimitCents, 0);
+  assert.match(approvals[1].digest, /^[a-f0-9]{64}$/);
+  for (const state of ['Assigned', 'Working', 'Done']) assert.ok(observed.has(state), state);
+  assert.equal(nodes.get('done-review').checked, true);
+  assert.throws(() => openProject(path, scope), /Unexpected coordination database/);
+  assert.throws(() => createManagedReview(project, () => {}, { confirm: approved }), /own fixture/);
+
+  const reopened = openProject(path, localMcpScope);
+  try {
+    assert.deepEqual(reopened.snapshot().events.map(({ type, from, to }) => [type, from, to]), [
+      ['assignment', 'codex', 'claude'], ['progress', 'claude', 'codex'], ['result', 'claude', 'codex'],
+    ]);
+    assert.equal(reopened.snapshot().tasks.review.note, 'The fixture needs an empty-input check.');
+  } finally {
+    reopened.close();
+  }
+});
+
+test('Stop revokes both fixture endpoints before another update can commit', async t => {
+  const { project, path } = newProject(t, localMcpScope);
+  const review = createLocalMcpFixtureReview(project, record => {
+    if (record.phase === 'running' && record.tasks.review.status === 'assigned') review.stop();
+  }, { confirm: approved });
+
+  assert.equal((await review.run()).phase, 'stopped');
+  const reopened = openProject(path, localMcpScope);
+  try {
+    assert.equal(reopened.snapshot().phase, 'stopped');
+    assert.deepEqual(reopened.snapshot().events.map(event => event.type), ['assignment']);
+  } finally {
+    reopened.close();
+  }
+});
 
 test('approved workers drive the real dashboard renderer and preserve exactly one completed review', { timeout: 8000 }, async t => {
   const { project, path } = newProject(t);
