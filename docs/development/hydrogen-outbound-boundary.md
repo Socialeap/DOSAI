@@ -1,0 +1,54 @@
+# Proposed boundary for one direct Hydrogen review
+
+Status: offline validation. This proposal requires owner review before a
+network or credential handler is implemented. ADR 0002 governs approval and
+grant consumption. ADR 0003 governs isolation and cancellation.
+
+## Exact operation
+
+The worker receives the existing synthetic empty-input review. The outbound
+request uses HTTPS POST on the default TLS port of
+`generativelanguage.googleapis.com` and the exact path
+`/v1beta/models/gemini-4-hydrogen:generateContent`. Bind the full request
+body to the approved plan. The body contains the fixed fixture, one
+candidate, the finding schema, and the existing token cap. Reject URL,
+model, query, body, or method changes. The broker must verify TLS and deny
+redirects, proxy inheritance, and paid or provider fallback.
+[Gemini API request reference](https://aistudio.google.com/api-reference/generate-content/generate-content)
+
+## Credential and spend prerequisites
+
+Use an owner-controlled credential broker with an opaque reference to the
+selected Journal AI test project's Gemini API key. Resolve project ownership
+and the key's current API restriction through trusted provider metadata. The
+approved scope must restrict the key to the Gemini API and bind its resource
+identity to that exact project. Keep the key and request header inside the
+reviewed broker and outside the renderer, agent processes, environment,
+command arguments, approval plan, and evidence. Scope digests are identifiers
+for verified metadata. They grant zero credential access.
+[Google Cloud API key restrictions](https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys)
+
+Immediately before use, verify the project is still unbilled Free tier with
+quota for the exact Hydrogen request. Separately verify that the intended
+Codex session has included allowance and cannot fall back to paid credits.
+Unknown, stale, or changed evidence holds the run. Keep the account settings
+as configured. Use synthetic inputs for the Free tier proof.
+[Hydrogen pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen#pricing) ·
+[Project rate limits](https://aistudio.google.com/docs/rate-limits)
+
+## Approval, reservation, and Stop
+
+Bind the candidate commit, attempt, exact request, verified scopes, expiry,
+and $0 ceiling to the local approval. Obtain the audited single-use grant
+before dispatch and consume it durably before the first send. Failed,
+cancelled, and uncertain attempts exhaust the grant. Stop revokes admission,
+cancels local I/O, and rejects late results. An already dispatched remote
+request can finish after local cancellation.
+
+The offline fixture checks the immutable plan, scope drift, expiry,
+simulation of one reservation, and Stop. Its input facts and approval
+digest are synthetic. The result carries `executionPermitted: false` and has
+no way to access credentials or send an HTTP request. Durable grants, trusted
+project and quota readback, TLS transport confinement, and the signed-in Codex
+spend check are future acceptance evidence. The Antigravity ACP and native
+builder gates remain independent.
