@@ -7,6 +7,7 @@ import {
 import {
   inspectArm64HydrogenGuestImages, inspectArm64HydrogenGuestManifest,
 } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
+import { inspectArm64HydrogenGuestBuild } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-manifest.mjs';
 import {
   hydrogenElfFixture, hydrogenKernelConfigFixture, newcFixture, squashfsFixture,
 } from '../fixtures/coordination/hydrogen-guest-image-bytes.mjs';
@@ -416,10 +417,14 @@ test('boot composition requires exact inventories bound to their images and inst
   }).reason, 'BOOT_COMPOSITION_REJECTED');
 });
 
-function guestImagesFixture({ kernelConfig = hydrogenKernelConfigFixture(), editElf } = {}) {
+function guestImagesFixture({ kernelConfig = hydrogenKernelConfigFixture(), editElf, kernelBytes } = {}) {
   const f = guestFixture();
   f.kernelConfigurationBytes = kernelConfig;
   f.manifest.kernelConfiguration = rawPin(kernelConfig);
+  if (kernelBytes) {
+    f.manifest.images.kernel = rawPin(kernelBytes);
+    f.broker.plan.pins.kernel = f.manifest.images.kernel.sha256;
+  }
   function imageEntries(inventory) {
     return inventory.entries.map(row => {
       if (row.type === 'directory') return row;
@@ -479,4 +484,139 @@ test('matching image and manifest digests cannot hide an unsafe kernel profile o
     assert.equal(result.reason, 'GUEST_ELF_REJECTED', role);
     assert.equal(result.guestExecutionAuthorized, false);
   }
+});
+
+function guestBuildFixture() {
+  const kernelBytes = Buffer.from('FIXTURE_KERNEL_BYTES');
+  const { bytes, ...images } = guestImagesFixture({ kernelBytes });
+  const boot = JSON.parse(bytes.manifestBytes);
+  const inputs = ['sourceManifest', 'sealedSourceBundle', 'buildRecipe', 'toolchainManifest',
+    'builderImage', 'defconfig', 'externalParameters'];
+  const evidence = ['spdxSbom', 'licenseManifest', 'vulnerabilityDisposition'];
+  const buffers = roles => Object.fromEntries(roles.map(role => [role, Buffer.from(`FIXTURE:${role}`)]));
+  const pins = blobs => Object.fromEntries(Object.entries(blobs).map(([role, payload]) => [role, rawPin(payload)]));
+  const inputBytes = buffers(inputs);
+  const supplyChainBytes = buffers(evidence);
+  const manifest = {
+    ...frame('guest-build-manifest'), candidateCommit: boot.candidateCommit, planDigest: correlate('plan', bytes.planBytes),
+    guestManifestDigest: correlate('guest-manifest', bytes.manifestBytes), buildAllowed: false, runtimeEligible: false,
+    kernelVersion: '6.12.1',
+    profile: { builderPlatform: 'linux-amd64', guestPlatform: 'linux-arm64', emulation: false, imagePullPolicy: 'never',
+      buildrootVersion: '2025.02.16', toolchainProvider: 'source-built-musl',
+      network: 'isolated-loopback', networkProbe: 'denied', sharedCaches: false,
+      inputMounts: 'single-sealed-read-only', writer: 'exclusive', cleanWritableRoots: true },
+    builders: ['BUILDER_A', 'BUILDER_B'].map(role => ({
+      role, identity: Object.fromEntries(['host', 'instance', 'daemon', 'writer', 'writableDisk', 'writableLayer',
+        'work', 'output', 'scratch', 'home'].map(key => [key, rawPin(Buffer.from(`${role}:${key}`)).sha256])),
+    })),
+    inputs: pins(inputBytes), supplyChain: pins(supplyChainBytes), outputs: {
+      images: boot.images, components: boot.components, inventoryPins: boot.inventoryPins,
+      bootArguments: boot.bootArguments, kernelConfiguration: boot.kernelConfiguration,
+    },
+  };
+  const proof = manifest.builders.map(({ role, identity }) => ({
+    ...frame('guest-build-provenance'), candidateCommit: manifest.candidateCommit,
+    guestManifestDigest: manifest.guestManifestDigest, kernelVersion: manifest.kernelVersion, role, identity: { ...identity },
+    profile: { ...manifest.profile }, inputs: structuredClone(manifest.inputs),
+    supplyChain: structuredClone(manifest.supplyChain), outputs: structuredClone(manifest.outputs),
+    buildObserved: false, signatureStatus: 'NOT_VERIFIED',
+  }));
+  return { guestInput: { ...bytes, ...images }, inputBytes, supplyChainBytes, kernelBytes, manifest, proof };
+}
+
+function guestBuildInput(f) {
+  const buildManifestBytes = encode(f.manifest);
+  const expectedBuildManifestDigest = correlate('guest-build-manifest', buildManifestBytes);
+  return {
+    ...f.guestInput, buildManifestBytes, expectedBuildManifestDigest, inputBytes: f.inputBytes,
+    supplyChainBytes: f.supplyChainBytes, kernelBytes: f.kernelBytes,
+    builderProvenanceBytes: f.proof.map(row => encode({ buildManifestDigest: expectedBuildManifestDigest, ...row })),
+  };
+}
+
+test('build manifest and both provenance records correlate only synthetic bytes', () => {
+  const input = guestBuildInput(guestBuildFixture());
+  const result = inspectArm64HydrogenGuestBuild(input);
+  assert.deepEqual(result, {
+    ...inspectArm64HydrogenGuestImages(input), schema_id: `${ns}guest-build-result:1`,
+    reason: 'SYNTHETIC_GUEST_BUILD_PROVENANCE_MATCHED', buildManifestDigest: input.expectedBuildManifestDigest,
+    provenanceDigests: input.builderProvenanceBytes.map(bytes => correlate('guest-build-provenance', bytes)),
+    buildAuthorized: false, provenanceAuthenticated: false, reproducibilityProven: false,
+  });
+  assert.ok(Object.isFrozen(result) && Object.isFrozen(result.provenanceDigests));
+  assert.equal(result.status, 'HOLD');
+  assert.equal(result.guestExecutionAuthorized, false);
+  assert.equal(result.qualifyingBuilderReceiptsAdded, 0);
+});
+
+test('build manifest preserves the native builder, sealed mount and writer boundaries', async t => {
+  for (const [name, mutate] of [
+    ['wrong commit', f => { f.manifest.candidateCommit = 'c'.repeat(40); }],
+    ['wrong preflight plan', f => { f.manifest.planDigest = changed; }],
+    ['wrong guest manifest', f => { f.manifest.guestManifestDigest = changed; }],
+    ['missing recipe', f => { delete f.manifest.inputs.buildRecipe; }],
+    ['missing SBOM pin', f => { delete f.manifest.supplyChain.spdxSbom; }],
+    ['wrong builder architecture', f => { f.manifest.profile.builderPlatform = 'linux-arm64'; }],
+    ['unpinned Buildroot release', f => { f.manifest.profile.buildrootVersion = 'latest'; }],
+    ['unpinned kernel patch', f => { f.manifest.kernelVersion = '6.12'; }],
+    ['prebuilt toolchain provider', f => { f.manifest.profile.toolchainProvider = 'prebuilt'; }],
+    ['emulated builder', f => { f.manifest.profile.emulation = true; }],
+    ['reachable network', f => { f.manifest.profile.networkProbe = 'reachable'; }],
+    ['extra input mount', f => { f.manifest.profile.inputMounts = 'multiple'; }],
+    ['shared work mount', f => { f.manifest.builders[1].identity.work = f.manifest.builders[0].identity.output; }],
+    ['same host', f => { f.manifest.builders[1].identity.host = f.manifest.builders[0].identity.host; }],
+    ['same daemon', f => { f.manifest.builders[1].identity.daemon = f.manifest.builders[0].identity.daemon; }],
+    ['same writer', f => { f.manifest.builders[1].identity.writer = f.manifest.builders[0].identity.writer; }],
+    ['shared caches', f => { f.manifest.profile.sharedCaches = true; }],
+    ['build authority', f => { f.manifest.buildAllowed = true; }],
+    ['runtime authority', f => { f.manifest.runtimeEligible = true; }],
+  ]) await t.test(name, () => {
+    const f = guestBuildFixture();
+    mutate(f);
+    assert.equal(inspectArm64HydrogenGuestBuild(guestBuildInput(f)).reason, 'GUEST_BUILD_MANIFEST_REJECTED');
+  });
+  const bytes = guestBuildInput(guestBuildFixture());
+  assert.equal(inspectArm64HydrogenGuestBuild({ ...bytes, expectedBuildManifestDigest: changed }).reason,
+    'GUEST_BUILD_MANIFEST_REJECTED');
+  assert.equal(inspectArm64HydrogenGuestBuild({ ...bytes, buildManifestBytes: Buffer.alloc(8_193) }).reason,
+    'GUEST_BUILD_MANIFEST_REJECTED');
+});
+
+test('missing or changed material and output bytes hold the build check', async t => {
+  for (const [name, reason, mutate] of [
+    ['sealed source drift', 'GUEST_BUILD_INPUTS_REJECTED', f => { f.inputBytes.sealedSourceBundle[0] ^= 1; }],
+    ['toolchain absent', 'GUEST_BUILD_INPUTS_REJECTED', f => { delete f.inputBytes.toolchainManifest; }],
+    ['license drift', 'GUEST_BUILD_INPUTS_REJECTED', f => { f.supplyChainBytes.licenseManifest[0] ^= 1; }],
+    ['raw kernel drift', 'GUEST_BUILD_OUTPUTS_REJECTED', f => { f.kernelBytes[0] ^= 1; }],
+    ['output pin drift', 'GUEST_BUILD_OUTPUTS_REJECTED', f => { f.manifest.outputs.images.immutableRoot.sha256 = changed; }],
+    ['inventory pin drift', 'GUEST_BUILD_OUTPUTS_REJECTED', f => { f.manifest.outputs.inventoryPins.initramfs.sha256 = changed; }],
+    ['guest image absent', 'GUEST_IMAGE_REJECTED', f => { delete f.guestInput.rootFilesystemBytes; }],
+  ]) await t.test(name, () => {
+    const f = guestBuildFixture();
+    mutate(f);
+    assert.equal(inspectArm64HydrogenGuestBuild(guestBuildInput(f)).reason, reason);
+  });
+});
+
+test('both provenance records must bind their builder, exact inputs and byte-identical outputs', async t => {
+  for (const [name, mutate] of [
+    ['missing second record', f => { f.proof.pop(); }],
+    ['replayed first record', f => { f.proof[1] = f.proof[0]; }],
+    ['foreign build manifest', f => { f.proof[1].buildManifestDigest = changed; }],
+    ['kernel patch drift', f => { f.proof[1].kernelVersion = '6.12.2'; }],
+    ['unbound output path', f => { f.proof[1].identity.output = changed; }],
+    ['shared cache claim', f => { f.proof[1].profile.sharedCaches = true; }],
+    ['builder input pin drift', f => { f.proof[0].inputs.externalParameters.sha256 = changed; }],
+    ['root output differs', f => { f.proof[1].outputs.images.immutableRoot.sha256 = changed; }],
+    ['SBOM differs', f => { f.proof[1].supplyChain.spdxSbom.sha256 = changed; }],
+    ['claimed actual build', f => { f.proof[1].buildObserved = true; }],
+    ['claimed signature validation', f => { f.proof[1].signatureStatus = 'VERIFIED'; }],
+  ]) await t.test(name, () => {
+    const f = guestBuildFixture();
+    mutate(f);
+    const result = inspectArm64HydrogenGuestBuild(guestBuildInput(f));
+    assert.equal(result.reason, 'GUEST_BUILD_PROVENANCE_REJECTED');
+    assert.equal(result.status, 'HOLD');
+    assert.equal(result.qualifyingBuilderReceiptsAdded, 0);
+  });
 });

@@ -159,6 +159,39 @@ kernel policy, or executable admission. Matching evidence returns `HOLD`.
 [Arm AArch64 ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) ·
 [System V ELF program headers](https://refspecs.linuxfoundation.org/elf/gabi4+/ch5.pheader.html)
 
+### Guest build manifest and provenance fixtures
+
+The [guest build manifest checker](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-manifest.mjs)
+requires the working-plan digest, the matching byte-derived guest composition,
+and a separately selected `guest-build-manifest:1` digest. The manifest
+requires the governed Buildroot release, an exact Linux 6.12 patch, and a
+source-built musl toolchain declaration. It binds the sealed source bundle,
+source manifest, recipe, toolchain manifest, builder image, defconfig and
+external parameters to their supplied byte lengths and SHA-256 digests. It
+also pins supplied SBOM, license, and vulnerability disposition fixtures.
+These pins identify bytes. They establish no upstream authenticity, SPDX
+validity, license compliance, or accepted vulnerability disposition.
+[ADR 0015](../decisions/0015-reproducible-linux-guest-supply-chain.md)
+
+Two ordered `guest-build-provenance:1` fixture records must correlate to that
+manifest, its exact input pins, and the same output pins. Output pins cover
+the raw kernel fixture, inspected image bytes and components, boot arguments,
+kernel configuration, and both derived inventories. Builder scopes must
+remain distinct across host, instance, daemon, writer, and writable resources.
+The records must preserve the native Linux AMD64 builder profile, no emulation,
+no implicit pulls, no external networking, no shared cache, one sealed
+read-only input mount and an exclusive writer. Separate scope digests alone
+cannot establish physical independence or actual mount and writer isolation.
+[ADR 0018](../decisions/0018-native-linux-independent-builders.md)
+
+The records use the version 1 `SYNTHETIC_ONLY` scope and the existing exact-byte
+digest convention. Raw material pins are separate from record digests. Record
+buffers are bounded to 8 KiB and individual material fixtures to 16 MiB.
+Both provenance records must say that a build was unobserved and signatures
+were unverified. Even matching records return `HOLD`, with no authenticated
+provenance, reproducibility proof, build authority, or qualifying builder
+receipts. No tool is invoked to stage, compile, sign, or launch the guest.
+
 Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
 with pinned Node 24.18.0.
 
