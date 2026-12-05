@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
+import { checkHydrogenBuildRecipeAndSeal } from './m4-arm64-hydrogen-guest-build-inputs.mjs';
 import { inspectArm64HydrogenGuestImages } from './m4-arm64-hydrogen-guest-manifest.mjs';
 
 const namespace = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
@@ -55,8 +56,7 @@ function validPin(pin) {
 }
 
 function pinnedBytes(pin, bytes) {
-  const selected = snapshot(bytes, maxBlobBytes);
-  return selected !== null && selected.length === pin.sizeBytes && digest(selected) === pin.sha256;
+  return bytes !== null && bytes.length === pin.sizeBytes && digest(bytes) === pin.sha256;
 }
 
 function samePins(record, expected) {
@@ -116,12 +116,17 @@ export function inspectArm64HydrogenGuestBuild({
     return result('GUEST_BUILD_MANIFEST_REJECTED');
   }
   const buildManifestDigest = expectedBuildManifestDigest;
-  if (!exactKeys(inputBytes, inputRoles) || !exactKeys(supplyChainBytes, evidenceRoles) ||
-      !inputRoles.every(role => pinnedBytes(build.inputs[role], inputBytes[role])) ||
-      !evidenceRoles.every(role => pinnedBytes(build.supplyChain[role], supplyChainBytes[role]))) {
+  if (!exactKeys(inputBytes, inputRoles) || !exactKeys(supplyChainBytes, evidenceRoles)) {
     return result('GUEST_BUILD_INPUTS_REJECTED');
   }
-  if (!sameOutputs(build.outputs, boot) || !pinnedBytes(boot.images.kernel, kernelBytes)) {
+  const inputs = Object.fromEntries(inputRoles.map(role => [role, snapshot(inputBytes[role], maxBlobBytes)]));
+  if (!inputRoles.every(role => pinnedBytes(build.inputs[role], inputs[role])) ||
+      !evidenceRoles.every(role => pinnedBytes(build.supplyChain[role], snapshot(supplyChainBytes[role], maxBlobBytes)))) {
+    return result('GUEST_BUILD_INPUTS_REJECTED');
+  }
+  const inputError = checkHydrogenBuildRecipeAndSeal(inputs, build);
+  if (inputError) return result(inputError);
+  if (!sameOutputs(build.outputs, boot) || !pinnedBytes(boot.images.kernel, snapshot(kernelBytes, maxBlobBytes))) {
     return result('GUEST_BUILD_OUTPUTS_REJECTED');
   }
 

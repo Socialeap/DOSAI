@@ -8,6 +8,7 @@ import {
   inspectArm64HydrogenGuestImages, inspectArm64HydrogenGuestManifest,
 } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
 import { inspectArm64HydrogenGuestBuild } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-manifest.mjs';
+import { hydrogenSealedBuildSourceFixture } from '../fixtures/coordination/hydrogen-sealed-build-source.mjs';
 import {
   hydrogenElfFixture, hydrogenKernelConfigFixture, newcFixture, squashfsFixture,
 } from '../fixtures/coordination/hydrogen-guest-image-bytes.mjs';
@@ -486,16 +487,17 @@ test('matching image and manifest digests cannot hide an unsafe kernel profile o
   }
 });
 
-function guestBuildFixture() {
+function guestBuildFixture(edits) {
   const kernelBytes = Buffer.from('FIXTURE_KERNEL_BYTES');
   const { bytes, ...images } = guestImagesFixture({ kernelBytes });
   const boot = JSON.parse(bytes.manifestBytes);
-  const inputs = ['sourceManifest', 'sealedSourceBundle', 'buildRecipe', 'toolchainManifest',
-    'builderImage', 'defconfig', 'externalParameters'];
   const evidence = ['spdxSbom', 'licenseManifest', 'vulnerabilityDisposition'];
   const buffers = roles => Object.fromEntries(roles.map(role => [role, Buffer.from(`FIXTURE:${role}`)]));
   const pins = blobs => Object.fromEntries(Object.entries(blobs).map(([role, payload]) => [role, rawPin(payload)]));
-  const inputBytes = buffers(inputs);
+  const inputBytes = {
+    ...hydrogenSealedBuildSourceFixture({ candidateCommit: boot.candidateCommit, kernelVersion: '6.12.1',
+      buildrootVersion: '2025.02.16' }, edits), builderImage: Buffer.from('FIXTURE:builderImage'),
+  };
   const supplyChainBytes = buffers(evidence);
   const manifest = {
     ...frame('guest-build-manifest'), candidateCommit: boot.candidateCommit, planDigest: correlate('plan', bytes.planBytes),
@@ -617,6 +619,51 @@ test('both provenance records must bind their builder, exact inputs and byte-ide
     const result = inspectArm64HydrogenGuestBuild(guestBuildInput(f));
     assert.equal(result.reason, 'GUEST_BUILD_PROVENANCE_REJECTED');
     assert.equal(result.status, 'HOLD');
+    assert.equal(result.qualifyingBuilderReceiptsAdded, 0);
+  });
+});
+
+test('re-pinned recipes reject changes to build phases, deterministic inputs and the build boundary', async t => {
+  for (const [name, edits] of [
+    ['wrong source revision', { recipe(row) { row.candidateCommit = 'b'.repeat(40); } }],
+    ['extra command', { recipe(row) { row.command = 'UNREVIEWED_FIXTURE'; } }],
+    ['compilation before seal check', { recipe(row) { row.stages.reverse(); } }],
+    ['environment inheritance', { recipe(row) { row.controls.inheritEnvironment = true; } }],
+    ['mutable input mount', { recipe(row) { row.controls.inputMountMode = 'writable'; } }],
+    ['shared writer', { recipe(row) { row.controls.writer = 'shared'; } }],
+    ['implicit image pull', { recipe(row) { row.controls.imagePullPolicy = 'always'; } }],
+    ['unreviewed environment path', { parameters(row) { row.path = '/other/bin'; } }],
+    ['parallelism exceeds CPU bound', { parameters(row) { row.parallelism = row.cpuCount + 1; } }],
+    ['privileged builder identity', { parameters(row) { row.uid = 0; } }],
+    ['invalid Linux group ID', { parameters(row) { row.gid = 0xffffffff; } }],
+    ['reproducibility disabled', { defconfig(text) { return text.replace('BR2_REPRODUCIBLE=y', 'BR2_REPRODUCIBLE=n'); } }],
+    ['conflicting defconfig', { defconfig(text) { return text + '# BR2_aarch64 is not set\n'; } }],
+  ]) await t.test(name, () => {
+    const result = inspectArm64HydrogenGuestBuild(guestBuildInput(guestBuildFixture(edits)));
+    assert.equal(result.reason, 'GUEST_BUILD_RECIPE_REJECTED');
+    assert.equal(result.buildAuthorized, false);
+  });
+});
+
+test('re-pinned sealed source rejects member drift, archive ambiguity and a detached recipe', async t => {
+  for (const [name, edits] of [
+    ['wrong source lock revision', { sourceLock(lock) { lock.candidateCommit = 'b'.repeat(40); } }],
+    ['member digest differs', { sourceLock(lock) { lock.members[4].sha256 = changed; } }],
+    ['missing source member', { members(rows) { rows.pop(); } }],
+    ['duplicate source member', { members(rows) { rows.push(rows.at(-1)); } }],
+    ['different member order', { members(rows) { rows.reverse(); } }],
+    ['traversing path', { members(rows) { rows[5].path = 'sources/../guest-source.tar'; } }],
+    ['link instead of regular data', { members(rows) { rows[5].type = '2'; } }],
+    ['sealed recipe differs from pinned recipe', { members(rows) {
+      rows[3].data = Buffer.concat([rows[3].data, Buffer.from('\n')]);
+    } }],
+    ['bad USTAR checksum', { tar(bytes) { bytes[153] ^= 1; } }],
+    ['hidden payload after archive end', { tar(bytes) { bytes[bytes.length - 1] = 1; } }],
+    ['missing archive trailer block', { tarBytes(bytes) { return bytes.subarray(0, -512); } }],
+    ['decoder output limit exceeded', { tarBytes(bytes) { return Buffer.concat([bytes, Buffer.alloc(16 * 1024 * 1024)]); } }],
+  ]) await t.test(name, () => {
+    const result = inspectArm64HydrogenGuestBuild(guestBuildInput(guestBuildFixture(edits)));
+    assert.equal(result.reason, 'GUEST_SEALED_SOURCE_REJECTED');
     assert.equal(result.qualifyingBuilderReceiptsAdded, 0);
   });
 });
