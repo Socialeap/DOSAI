@@ -119,6 +119,29 @@ authentication, session creation, and inference remain gated. The ACP check
 requires no provider credentials and creates no project database.
 [Google ACP documentation](https://antigravity.google/docs/cli/acp)
 
+### Signed-out ACP session qualification
+
+From the repository root, use the same pinned CLI and Node builds in the
+standalone no-model probe.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tests/fixtures/coordination/antigravity-acp-session-probe.py "$agy_binary" "$node_binary"
+```
+
+The probe uses the dashboard's network-denied profile and sends ACP initialize
+and one `session/new` with an empty workspace and no MCP servers. It accepts
+only recognized hold outcomes and verifies worker exit, stdout EOF, and scratch
+cleanup. Agent callbacks terminate the probe without invoking tools or prompting
+for permissions.
+
+On the M4, Antigravity CLI 1.5.24 returned `LOCAL_TRANSPORT_BLOCKED` while
+starting an internal TCP language server on localhost. Authentication and
+effective signed-in tool access remain unverified. The dashboard's ACP check
+remains initialize-only. A later session proof needs a separately reviewed local
+transport fence that confines the internal listener and denies provider egress.
+[ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
+
 ## Scope of the first real-agent pilot
 
 Use one synthetic project and two confirmed local executor sessions first. Both Codex and Claude Code document local stdio MCP support. That establishes a candidate transport. The pilot still needs to prove identity binding, update delivery from each actual executor, catch-up after a restart, and automatic task pickup in an already-running session. A project path or model-supplied role field cannot grant write authority. Keep the interface limited to reading the shared record, assigning a fixture task as the lead, and saving status or completion as its assignee. Review the adapter contract before configuring either client, then add the third agent after the two-agent path passes. [Codex MCP](https://developers.openai.com/codex/mcp) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)
