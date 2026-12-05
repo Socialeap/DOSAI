@@ -66,7 +66,7 @@ observer, expired budget, or uncertain cleanup ends the sequence. Block new
 authority and retire only the owned resources. Preserve the terminal evidence
 and hold reuse pending reconciliation. No retries or host fallback.
 
-## Evidence and next source increment
+## Evidence and offline contract
 
 Record a bounded receipt with the approved digest and redacted host/guest
 identities, artifact and policy digests, case IDs, observed kernel verdicts,
@@ -76,8 +76,31 @@ key, raw packet, personal path, or credential material. A pass applies only
 to the pinned M4 synthetic boundary. Provider routing, real credential
 enrollment and custody, and live execution retain separate gates.
 
-The immediate source-only handoff is a versioned preflight and receipt
-contract with inert missing-pin, drift, and incomplete-cleanup fixtures.
+The [versioned broker contract](../../tools/local-coordination-pilot/m4-arm64-hydrogen-broker-contract.mjs)
+accepts three separate strict JSON byte records of at most 8 KiB each.
+Each record uses schema version 1 and `SYNTHETIC_ONLY` scope.
+
+| Record | Required contents |
+| --- | --- |
+| `plan:1` | Candidate commit, fixture attempt and time window, exact target and artifact pins, guest-only profile, resource and time limits, ordered case IDs, and runtime eligibility set to false. |
+| `preflight:1` | Exact plan digest, matching observed pins and profile, fresh readback time, matching baseline, virtualization support, and Stop readiness. |
+| `receipt:1` | Exact plan and preflight digests, attempt and pinned identities, ordered case evidence with kernel drop deltas, matching policy and permit-generation readbacks before dial and use, Stop event order, and separately bound guest and host absence readbacks within the teardown budget. |
+
+Digest inputs are the UTF-8 schema ID followed by a NUL byte and the exact
+record bytes. Reformatting a record changes its digest. Times in the fixtures
+share one attempt clock. The verifier returns a redacted `result:1` with
+`HOLD` status even when synthetic evidence matches. It correlates supplied
+records and supplies no attestation, approval, reservation, or runtime grant.
+Repeated verification is read-only. Launch and replay prevention remain
+responsibilities of a separately authorized runtime.
+
+Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
+with pinned Node 24.18.0.
+
+```sh
+"$node_binary" --test tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs
+```
+
 On-device work stays on hold while approved boot artifacts or launch
 authority are missing. The M4 VM cannot supply independent native x86-64
 builder, single-mount, or writer-exclusion evidence. Keep those gates, the
