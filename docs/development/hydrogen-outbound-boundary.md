@@ -72,3 +72,32 @@ receives any HTTP. Tests cover an untrusted certificate, hostname mismatch,
 redirects, oversized replies, and Stop during an exchange. The fixture uses
 no DNS, TCP listener, provider socket, or provider credential. Enforcement
 on a production socket and secret custody require their own review and evidence.
+
+## Apple silicon loopback qualification
+
+Run from the repository root with a TLS 1.3-capable Python 3 and the pinned
+Apple silicon Node 24.18.0 binary. The runner checks the Node binary size and
+SHA-256 before staging it. Use the existing Homebrew Python if the system
+Python lacks TLS 1.3.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /opt/homebrew/bin/python3 -I -B \
+  tests/fixtures/coordination/hydrogen-loopback-tls-probe.py "$node_binary"
+```
+
+The disposable receiver binds to an ephemeral port on `127.0.0.1`. The
+worker starts with a default-deny profile and one outbound loopback port.
+Each case checks that a second listening port, a worker bind, a sibling file,
+and another executable are denied. The receiver checks the exact synthetic
+request and TLS version. The client uses the numeric loopback address and
+verifies the pinned hostname using an ephemeral test certificate. The six
+cases cover the synthetic reply, wrong hostname, untrusted certificate,
+redirect, response size limit, and Stop. Stop requires the receiver to observe
+disconnection, the worker group to be absent, and the result stream to be empty.
+
+This is a transport fixture run under the local workload gate. It uses
+disposable keys for fixture TLS and requires zero provider credentials. Its
+listener, trust, and port rule apply only to the loopback test. The durable
+reservation and late-result checks remain in the separate coordination suite.
+Production egress enforcement, trusted spend evidence, credential custody, and
+local owner approval remain prerequisites for a live exchange.
