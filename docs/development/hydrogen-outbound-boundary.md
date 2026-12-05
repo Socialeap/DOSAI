@@ -115,6 +115,42 @@ sender's durable reservation with simulated resolution, TLS peer, and typed
 credential use. It carries zero credential values and starts zero sockets.
 Its synthetic approval and status records grant zero runtime permission.
 
+### Native Mac socket qualification
+
+Run on Apple silicon with the existing TLS 1.3-capable Homebrew Python:
+
+```sh
+"$HOME/.local/bin/codex-heavy" /opt/homebrew/bin/python3 -I -B \
+  tests/fixtures/coordination/hydrogen-native-egress-probe.py
+```
+
+The first check asks the kernel profile launcher to admit a rule for a
+numeric IPv4 loopback address and an ephemeral TCP port. On macOS 27.2.1
+(26B131), `sandbox-exec` rejected the numeric host in the
+`network-outbound` selector. A wildcard or `localhost` rule cannot stand
+in for that exact numeric peer requirement.
+
+The runner independently exercises socket custody in that case. The fixture
+supervisor creates one loopback socket and passes it to the connector.
+Both worker processes have direct dialing denied. The connector transfers
+the descriptor over a private inherited Unix socket pair with
+`SCM_RIGHTS`, closes its copy, and exits. The supervisor verifies process
+group exit before releasing the broker to send. The broker checks the
+attempt, actual peer tuple, TLS 1.3 and the synthetic hostname before any
+application bytes. Tests use real listening decoys for the denied dialing
+canaries. They also check a foreign peer, foreign attempt, extra descriptor,
+wrong release, wrong certificate hostname, and Stop during an active
+request. Stop verifies broker process exit and peer disconnect.
+[Python local descriptor transfer](https://docs.python.org/3/library/socket.html#socket.socket.recvmsg)
+
+`NATIVE_SYNTHETIC_CUSTODY_PASSED` records the seven fixture cases. On the
+tested Mac it appears after `HOLD. EXACT_IPV4_RULE_UNSUPPORTED` and the
+runner exits 2. This is a partial Mac qualification. The provider dial
+policy still needs a supported, independently enforceable numeric peer
+restriction. The separate signed IPC and Keychain qualification remains
+pending. The fixture stages zero provider credentials and uses no DNS,
+provider connection, model request, or host configuration change.
+
 ## Approval, reservation, and Stop
 
 Bind the candidate commit, attempt, exact request, verified scopes, expiry,
