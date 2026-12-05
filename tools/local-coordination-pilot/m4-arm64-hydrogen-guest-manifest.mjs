@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { inspectArm64HydrogenBrokerPreflight } from './m4-arm64-hydrogen-broker-contract.mjs';
+import { readHydrogenInitramfsInventory, readHydrogenSquashfsInventory } from './m4-arm64-hydrogen-guest-inventory.mjs';
 
 const namespace = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
 const bootArguments = 'root=/dev/vda rootfstype=squashfs ro rdinit=/init';
@@ -89,12 +90,10 @@ function checkInventory(bytes, role, image, pin, layout, components) {
   });
 }
 
-// Correlate bounded synthetic fixture records. Inventories are supplied as
-// data, without opening images or treating metadata as extracted evidence.
-export function inspectArm64HydrogenGuestManifest({
+function inspectComposition({
   planBytes, readbackBytes, nowMs, manifestBytes, bootArgumentsBytes, kernelConfigurationBytes,
   initramfsInventoryBytes, rootInventoryBytes,
-} = {}) {
+}, images) {
   const selectedPlan = snapshot(planBytes);
   const preflight = inspectArm64HydrogenBrokerPreflight({
     planBytes: selectedPlan, readbackBytes: snapshot(readbackBytes), nowMs,
@@ -127,6 +126,14 @@ export function inspectArm64HydrogenGuestManifest({
       !checksBytes(snapshot(kernelConfigurationBytes, 262_144), manifest.kernelConfiguration)) {
     return result('BOOT_BYTES_REJECTED');
   }
+  if (images) {
+    try {
+      initramfsInventoryBytes = Buffer.from(JSON.stringify(readHydrogenInitramfsInventory(images.initramfsBytes)));
+      rootInventoryBytes = Buffer.from(JSON.stringify(readHydrogenSquashfsInventory(images.rootFilesystemBytes)));
+    } catch {
+      return result('GUEST_IMAGE_REJECTED');
+    }
+  }
   if (!checkInventory(snapshot(initramfsInventoryBytes), 'initramfs', manifest.images.initramfs,
     manifest.inventoryPins.initramfs, initramfsLayout, manifest.components) ||
       !checkInventory(snapshot(rootInventoryBytes), 'immutableRoot', manifest.images.immutableRoot,
@@ -134,4 +141,15 @@ export function inspectArm64HydrogenGuestManifest({
     return result('BOOT_COMPOSITION_REJECTED');
   }
   return result('SYNTHETIC_BOOT_COMPOSITION_MATCHED', { manifestDigest: plan.pins.artifactManifest });
+}
+
+// Supplied inventories remain source declarations.
+export function inspectArm64HydrogenGuestManifest(input = {}) {
+  return inspectComposition(input);
+}
+
+// Derive both inventories from caller-owned bytes. This path has no fallback
+// to supplied metadata, even if one of the archives cannot be read.
+export function inspectArm64HydrogenGuestImages({ initramfsBytes, rootFilesystemBytes, ...input } = {}) {
+  return inspectComposition(input, { initramfsBytes, rootFilesystemBytes });
 }
