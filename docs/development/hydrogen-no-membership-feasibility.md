@@ -43,13 +43,23 @@ and ADR 0014. The existing arbitrary-code VM profile stays network-denied.
 
 ## First go/no-go checkpoint
 
-Reuse the [existing Hydrogen provider-boundary fixture](../../tests/coordination/hydrogen-provider-boundary.test.mjs)
-to model the proposed guest prerequisites, with a synthetic endpoint and
-invented credential scope.
-Check that absent, stale or changed policy readback, wrong peer or certificate,
-wrong broker identity or key generation, enrollment mismatch, and Stop all
-hold before credential use. Require no secret, listener, or VM for this step.
-Only consider a separately approved synthetic on-device qualification if a
+The [Hydrogen provider-boundary tests](../../tests/coordination/hydrogen-provider-boundary.test.mjs)
+exercise the proposed guest readbacks with an in-process synthetic endpoint,
+invented credential scope, and a disposable SQLite reservation. They require
+the exact peer policy before simulated dial and recheck it before synthetic
+use. They cover broker identity, key generation, enrollment, and custody.
+Stop tests verify that the permit retires and an owned peer closes even while
+a simulated reply is pending. Cleanup uncertainty withholds the finding and
+consumes the attempt. The fixture uses no VM, listener, or provider credential.
+
+Run the suite on the repository's pinned Node 24.18.0 with the Mac workload gate.
+
+```sh
+"$HOME/.local/bin/codex-heavy" "$node_binary" --test tests/coordination/hydrogen-provider-boundary.test.mjs
+```
+
+These readback tests establish fixture behavior. Only consider a separately
+approved synthetic on-device qualification if a
 pinned ARM64 guest and boundary can be supplied without paid activity. That
 later test must independently observe wrong-peer denial, denied credential
 reads, and complete teardown on the exact host. Hold if any gate lacks proof.
