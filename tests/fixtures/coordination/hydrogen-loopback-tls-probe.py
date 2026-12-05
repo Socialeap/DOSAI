@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +31,7 @@ RESERVATION_CANARY = CANARY + "\ndenied(() => fs.closeSync(fs.openSync(outside, 
 HOST = 'generativelanguage.googleapis.com'
 ROUTE = '/v1beta/models/gemini-4-hydrogen:generateContent'
 DISPATCH_CASES = frozenset(('success', 'hostname', 'untrusted', 'redirect', 'invalid_finding', 'oversized', 'stop'))
+DASHBOARD_CASES = frozenset(('success', 'decline', 'stop'))
 REPLY = json.dumps({
     'candidates': [{'finishReason': 'STOP', 'content': {
         'role': 'model', 'parts': [{'text': '{"finding":"missing_validation"}'}],
@@ -153,7 +156,25 @@ def serving(server):
         require(not thread.is_alive(), 'FIXTURE_LISTENER_STILL_ACTIVE')
 
 
-def qualify(case, expected, root, node, payload, pair, ca):
+def expect_control(expected):
+    # The fixture parent sends one small newline-terminated record at a time.
+    deadline = time.monotonic() + 4
+    frame = bytearray()
+    while b'\n' not in frame:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0 and select.select([sys.stdin], [], [], remaining)[0], 'DASHBOARD_CONTROL_TIMEOUT')
+        chunk = os.read(sys.stdin.fileno(), 512 - len(frame))
+        require(chunk, 'DASHBOARD_CONTROL_REJECTED')
+        frame.extend(chunk)
+    require(frame.endswith(b'\n') and frame.count(b'\n') == 1 and
+            STARTUP.read_json(frame) == expected, 'DASHBOARD_CONTROL_REJECTED')
+
+
+def report(record):
+    print(json.dumps(record), flush=True)
+
+
+def qualify(case, expected, root, node, payload, pair, ca, *, controlled=False):
     home = root / 'codex'
     work = home / 'work'
     sender_home = root / 'sender'
@@ -201,6 +222,9 @@ def qualify(case, expected, root, node, payload, pair, ca):
                 if case == 'mismatch':
                     approval_digest = ('1' if approval_digest[0] == '0' else '0') + approval_digest[1:]
                 decision = 'DENY' if case == 'decline' else {'planDigest': approval_digest}
+                if controlled:
+                    report(prompt)
+                    expect_control(decision)
                 STARTUP.send(sender, decision)
                 if case in DISPATCH_CASES:
                     require(next(messages, {}) == {'dispatch': sha256(payload).hexdigest()} and
@@ -209,6 +233,9 @@ def qualify(case, expected, root, node, payload, pair, ca):
                         if case == 'stop':
                             DASHBOARD['wait_for_worker'](child, node)
                             require(server.received.wait(3), 'STOP_REQUEST_NOT_OBSERVED')
+                            if controlled:
+                                report({'status': 'REQUEST_OBSERVED'})
+                                expect_control('STOP')
                             sender.stdin.close()
                             STARTUP.terminate_ready(child, node)
                             STARTUP.wait_for_cancellation(child, (-15,))
@@ -219,7 +246,11 @@ def qualify(case, expected, root, node, payload, pair, ca):
                             require(child.wait(timeout=3) == 0 and len(replies) == 1, 'TLS_CLIENT_REJECTED')
                             STARTUP.send(sender, replies[0])
                         STARTUP.require_group_absent(child.pid)
-                require(list(messages) == [{'status': expected}], 'TLS_RECEIPT_REJECTED')
+                receipts = list(messages)
+                receipt = {'status': expected}
+                if case == 'success':
+                    receipt['finding'] = 'missing_validation'
+                require(receipts == [receipt], 'TLS_RECEIPT_REJECTED')
                 require(sender.wait(timeout=3) == 0, 'SENDER_DID_NOT_EXIT')
                 STARTUP.require_group_absent(sender.pid)
             expected_requests = int(case in DISPATCH_CASES and case not in ('hostname', 'untrusted'))
@@ -228,9 +259,10 @@ def qualify(case, expected, root, node, payload, pair, ca):
             require(disposition(directory) == (previous if case == 'replay' else terminal),
                     'DURABLE_DISPOSITION_REJECTED')
             require(not select.select([decoy], [], [], 0)[0], 'OFF_PORT_CONNECTION_OBSERVED')
+    return receipts[0]
 
 
-def main(node_path):
+def main(node_path, dashboard_case=None):
     require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'APPLE_SILICON_REQUIRED')
     require(ssl.HAS_TLSv1_3, 'TLS_1_3_REQUIRED')
     with tempfile.TemporaryDirectory(prefix='dosai-hydrogen-loopback-', dir='/private/tmp') as scratch:
@@ -263,18 +295,40 @@ def main(node_path):
             ('stop', 'STOPPED', valid, valid[0]),
         )
         for case, expected, pair, ca in cases:
+            if dashboard_case is not None and dashboard_case != case:
+                continue
             try:
-                qualify(case, expected, root, node, payload, pair, ca)
+                receipt = qualify(case, expected, root, node, payload, pair, ca,
+                                  controlled=dashboard_case is not None)
             except STARTUP.Hold as error:
                 raise STARTUP.Hold(f'{case}: {error}') from None
-            print(f'{case}: PASS', flush=True)
-    print('LOOPBACK_TLS_1_3_FIXTURE_PASSED')
+            if dashboard_case is None:
+                print(f'{case}: PASS', flush=True)
+    if dashboard_case is None:
+        print('LOOPBACK_TLS_1_3_FIXTURE_PASSED')
+    else:
+        report(receipt)
+
+
+def verify_dashboard(node_path):
+    with tempfile.TemporaryDirectory(prefix='dosai-hydrogen-dashboard-', dir='/private/tmp') as scratch:
+        root = Path(scratch)
+        node = STARTUP.stage_pinned_executable(node_path, root, STARTUP.PINS[2])
+        subprocess.run([str(node), '--test', str(HERE / 'hydrogen-loopback-dashboard.test.mjs')],
+                       env={'PATH': '/usr/bin:/bin', 'HOME': scratch, 'TMPDIR': scratch,
+                            'DOSAI_FIXTURE_PYTHON': sys.executable}, check=True, timeout=45)
 
 
 if __name__ == '__main__':
     try:
-        require(len(sys.argv) == 2, 'PINNED_NODE_PATH_REQUIRED')
-        main(sys.argv[1])
+        args = sys.argv[1:]
+        if len(args) == 2 and args[1] == '--verify-dashboard':
+            verify_dashboard(args[0])
+        elif len(args) == 3 and args[1] == '--dashboard-stdio' and args[2] in DASHBOARD_CASES:
+            main(args[0], args[2])
+        else:
+            require(len(args) == 1, 'PINNED_NODE_PATH_REQUIRED')
+            main(args[0])
     except STARTUP.Hold as error:
         sys.exit(f'HOLD. {error}')
     except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
