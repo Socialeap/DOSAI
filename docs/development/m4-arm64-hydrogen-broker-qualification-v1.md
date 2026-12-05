@@ -192,6 +192,30 @@ were unverified. Even matching records return `HOLD`, with no authenticated
 provenance, reproducibility proof, build authority, or qualifying builder
 receipts. No tool is invoked to stage, compile, sign, or launch the guest.
 
+### Declarative recipe and sealed source fixture
+
+The [recipe and seal checker](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-inputs.mjs)
+checks the same digest-pinned byte snapshots used for provenance. A
+`guest-build-recipe:1` record fixes the single recursive read-only input mount,
+private staging and download paths, exclusive writer, and ordered phases from
+seal verification through cleanup. It accepts no executable command input.
+The `guest-build-parameters:1` record fixes environment and resource settings,
+including `SOURCE_DATE_EPOCH`, and bounds parallelism by the selected CPU count.
+The supplied defconfig must declare ARM64, reproducible Buildroot, and a musl
+toolchain with no external toolchain selection. [Buildroot reproducibility option](https://github.com/buildroot/buildroot/blob/2025.02.16/Config.in) ·
+[Buildroot musl option](https://github.com/buildroot/buildroot/blob/2025.02.16/toolchain/toolchain-buildroot/Config.in)
+
+The `guest-source-lock:1` record binds the candidate revision to an exact,
+ordered USTAR inventory. The checker decodes the pinned `.tar.zst` fixture
+entirely in memory with a 16 MiB output ceiling. It checks regular-file
+headers, checksums, deterministic metadata, padding and terminators, plus
+each member's byte length and SHA-256. The recipe, defconfig, parameters and
+toolchain manifest inside the seal must match the separately pinned bytes.
+The nested source archives remain opaque. This profile verifies fixture
+closure and rejects added, missing, aliased, or changed members. Real upstream
+signature validation, dependency closure, image preparation and build execution
+remain subject to ADRs 0015 and 0018.
+
 Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
 with pinned Node 24.18.0.
 
