@@ -18,11 +18,52 @@ with networking denied. The extension bootstrap is inert and its provider
 rejects start. The runner checks the exact extension is unregistered before
 and after staging. The receipt records `activationPermitted: false`.
 
+## Developer ID materials
+
+Use the DOSAI owner's existing Apple Developer Program team. If the team has
+no local signing identity, its Account Holder can create a Developer ID
+**Application** certificate with a CSR generated on the M4 and install the
+certificate alongside that Mac's existing matching private key. Keep the
+key in the Mac Keychain. Apple Developer membership, agreement acceptance
+and any purchase are separate owner decisions.
+[Apple Developer ID Application certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
+
+Register or reuse the two explicit App IDs in the table below on the same
+team. Select Network Extensions with Content Filter for both. The host
+also needs System Extension installation. Generate a macOS Developer ID
+distribution profile for each App ID using the same Developer ID
+Application certificate. Leave the profiles outside the repository. Use
+`DOSAI-Hydrogen-Host.provisionprofile` and
+`DOSAI-Hydrogen-Filter.provisionprofile` in Downloads for local verification.
+If the team or portal lacks a required capability, hold and identify the
+missing item before creating more signing resources.
+[Apple explicit App IDs](https://developer.apple.com/help/account/identifiers/register-an-app-id) ·
+[Apple Network Extension provisioning](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension)
+
+Provide only the Team ID and confirmation that the identity and both profile
+files are available on the M4. The local preflight reads the selected profiles
+and valid identity inventory and prints sanitized status:
+
+```sh
+/opt/homebrew/bin/python3 -I -B \
+  tests/fixtures/coordination/hydrogen-filter-signing-preflight.py \
+  --team TEAM_ID \
+  --host-profile "$HOME/Downloads/DOSAI-Hydrogen-Host.provisionprofile" \
+  --filter-profile "$HOME/Downloads/DOSAI-Hydrogen-Filter.provisionprofile"
+```
+
+The preflight compares the decoded profile metadata and the certificate
+selector for both profiles with one local signing identity. macOS still
+validates the actual profiles and signed code. The activation candidate needs
+reviewed provider, activation and rollback code beyond the inert rehearsal.
+Recheck the exact profile and certificate matches at signing and keep the
+resulting candidate inactive pending separate approval.
+
 ## Admission requirements for a later signed test
 
 | Item | Required readback |
 | --- | --- |
-| Host | Exact bundle ID `com.socialeap.dosai.hydrogen-peer-fixture`, approved Developer ID Application identity, same Team ID as the extension, and authorization for `com.apple.developer.system-extension.install`. |
+| Host | Exact bundle ID `com.socialeap.dosai.hydrogen-peer-fixture`, approved Developer ID Application identity, same Team ID as the extension, and authorization for `com.apple.developer.system-extension.install` and `content-filter-provider-systemextension`. |
 | Filter | Exact ID `com.socialeap.dosai.hydrogen-peer-fixture.filter`, Developer ID profile authorizing `content-filter-provider-systemextension`, and native arm64 executable under the host's `Contents/Library/SystemExtensions`. |
 | Profiles | For every restricted entitlement, read back the exact app identifier, signing team, permitted entitlement and validity. Match the profile's allowed certificate to the actual signature. Check host filter-management entitlements against the reviewed host implementation. |
 | Bundle | Verify both code signatures, embedded provisioning, expected entitlements, and the activation-ready artifact's required Apple validation. Bind the exact signed candidate and one test window into the local approval. |
