@@ -7,7 +7,9 @@ import {
 import {
   inspectArm64HydrogenGuestImages, inspectArm64HydrogenGuestManifest,
 } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
-import { newcFixture, squashfsFixture } from '../fixtures/coordination/hydrogen-guest-image-bytes.mjs';
+import {
+  hydrogenElfFixture, hydrogenKernelConfigFixture, newcFixture, squashfsFixture,
+} from '../fixtures/coordination/hydrogen-guest-image-bytes.mjs';
 
 const ns = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
 const epoch = 1_800_000_000_000;
@@ -414,14 +416,18 @@ test('boot composition requires exact inventories bound to their images and inst
   }).reason, 'BOOT_COMPOSITION_REJECTED');
 });
 
-test('image inspection derives both inventories and holds when the supplied image bytes drift', () => {
+function guestImagesFixture({ kernelConfig = hydrogenKernelConfigFixture(), editElf } = {}) {
   const f = guestFixture();
+  f.kernelConfigurationBytes = kernelConfig;
+  f.manifest.kernelConfiguration = rawPin(kernelConfig);
   function imageEntries(inventory) {
     return inventory.entries.map(row => {
       if (row.type === 'directory') return row;
       const role = row.path === '/init' ? 'earlyInit' :
         row.path.startsWith('/etc/') ? 'egressPolicy' : row.path.split('-').at(-1);
-      const data = Buffer.from('FIXTURE:' + row.path);
+      const marker = 'FIXTURE:' + row.path;
+      const data = role === 'egressPolicy' ? Buffer.from(marker) : hydrogenElfFixture(marker);
+      if (role !== 'egressPolicy') editElf?.(role, data);
       const pin = rawPin(data);
       Object.assign(row, pin);
       f.manifest.components[role] = pin;
@@ -439,6 +445,11 @@ test('image inspection derives both inventories and holds when the supplied imag
     f.broker.plan.pins[inventory.imageRole] = pin.sha256;
   }
   const bytes = guestInput(f);
+  return { bytes, initramfsBytes, rootFilesystemBytes };
+}
+
+test('image inspection derives both inventories and holds when the supplied image bytes drift', () => {
+  const { bytes, initramfsBytes, rootFilesystemBytes } = guestImagesFixture();
   const result = inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes, rootFilesystemBytes,
     initramfsInventoryBytes: undefined, rootInventoryBytes: undefined });
   assert.deepEqual(result, inspectArm64HydrogenGuestManifest(bytes));
@@ -452,4 +463,20 @@ test('image inspection derives both inventories and holds when the supplied imag
   assert.equal(inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes: changedInitramfs, rootFilesystemBytes }).reason,
     'BOOT_COMPOSITION_REJECTED');
   assert.equal(inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes }).reason, 'GUEST_IMAGE_REJECTED');
+});
+
+test('matching image and manifest digests cannot hide an unsafe kernel profile or embedded ELF', () => {
+  const unsafeConfig = Buffer.from(hydrogenKernelConfigFixture().toString().replace('# CONFIG_MODULES is not set', 'CONFIG_MODULES=y'));
+  const { bytes: configured, ...configuredImages } = guestImagesFixture({ kernelConfig: unsafeConfig });
+  assert.equal(inspectArm64HydrogenGuestImages({ ...configured, ...configuredImages }).reason, 'KERNEL_PROFILE_REJECTED');
+
+  for (const role of ['earlyInit', 'supervisor', 'connector', 'broker', 'responder', 'observer', 'watchdog']) {
+    const { bytes: embedded, ...embeddedImages } = guestImagesFixture({ editElf(actualRole, data) {
+      if (actualRole === role) data.writeUInt16LE(62, 18);
+    } });
+    assert.equal(inspectArm64HydrogenGuestManifest(embedded).reason, 'SYNTHETIC_BOOT_COMPOSITION_MATCHED');
+    const result = inspectArm64HydrogenGuestImages({ ...embedded, ...embeddedImages });
+    assert.equal(result.reason, 'GUEST_ELF_REJECTED', role);
+    assert.equal(result.guestExecutionAuthorized, false);
+  }
 });
