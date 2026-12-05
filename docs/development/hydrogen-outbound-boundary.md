@@ -63,5 +63,12 @@ The standalone sender fixture accepts only a matching plan digest. It commits
 the fixture reservation before calling an injected in-process exchange with
 the fixed request. Redirects and unsuccessful responses exhaust the
 reservation. Stop aborts the wait and discards late replies. This test
-exercises dispatch ordering and rejection. A real HTTP client and observed TLS
-enforcement remain separate prerequisites.
+exercises dispatch ordering and rejection.
+
+The transport qualification tests carry actual HTTP over TLS 1.3 between
+paired memory streams. They generate disposable certificates and supply
+explicit trust roots. The client verifies the hostname before the fixture
+receives any HTTP. Tests cover an untrusted certificate, hostname mismatch,
+redirects, oversized replies, and Stop during an exchange. The fixture uses
+no DNS, TCP listener, provider socket, or provider credential. Enforcement
+on a production socket and secret custody require their own review and evidence.
