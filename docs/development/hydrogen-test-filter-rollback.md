@@ -4,6 +4,13 @@ This plan follows the [Network Extension exact-peer qualification](hydrogen-outb
 It covers one credential-free test on an explicitly approved Mac with
 synthetic endpoints. Activation and live use have separate approval gates.
 
+The current DOSAI path uses local Apple silicon packages and offline
+synthetic reviews with no paid Apple Developer Program membership. Continue
+that work without a Team ID or Developer ID certificate. The activation-capable
+filter lane is on hold unless the owner later authorizes an eligible Apple
+Developer team. The local rehearsal and dashboard QA provide no evidence of
+live provider egress or credential custody.
+
 ## Inactive rehearsal
 
 ```sh
@@ -18,10 +25,11 @@ with networking denied. The extension bootstrap is inert and its provider
 rejects start. The runner checks the exact extension is unregistered before
 and after staging. The receipt records `activationPermitted: false`.
 
-## Developer ID materials
+## Developer ID materials for a future filter test
 
-Use the DOSAI owner's existing Apple Developer Program team. If the team has
-no local signing identity, its Account Holder can create a Developer ID
+Proceed here only if the owner later authorizes an eligible Apple Developer
+Program team for the filter. If that team has no local signing identity,
+its Account Holder can create a Developer ID
 **Application** certificate with a CSR generated on the M4 and install the
 certificate alongside that Mac's existing matching private key. Keep the
 key in the Mac Keychain. Apple Developer membership, agreement acceptance
