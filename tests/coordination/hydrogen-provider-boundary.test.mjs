@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { createHydrogenSenderFixture } from '../../tools/local-coordination-pilot/hydrogen-sender-fixture.mjs';
-import { createHydrogenBoundaryExchangeFixture, syntheticAddress } from '../fixtures/coordination/hydrogen-provider-boundary.mjs';
+import {
+  createArm64HydrogenBrokerFixture, createHydrogenBoundaryExchangeFixture, syntheticAddress,
+} from '../fixtures/coordination/hydrogen-provider-boundary.mjs';
 
 const epoch = 1_800_000_000_000;
 const hostname = 'generativelanguage.googleapis.com';
@@ -33,7 +35,10 @@ function setup(t, overrides = {}) {
     },
     peer: {
       ...endpoint, tlsVersion: 'TLSv1.3', trustVerified: true, direct: true,
-      close() { order.push('close'); },
+      close() {
+        order.push('close');
+        overrides.onClose?.();
+      },
     },
     custody: {
       ...scope, keyProjectScope: scope.projectScope, restrictedServices: [hostname], enrollmentBound: true,
@@ -41,7 +46,7 @@ function setup(t, overrides = {}) {
     },
   };
   let planDigest;
-  const exchangeFixture = createHydrogenBoundaryExchangeFixture({
+  const ports = {
     approvedScope: scope, now: () => state.at,
     observeDestination(name, signal) {
       assert.equal(name, hostname);
@@ -77,7 +82,8 @@ function setup(t, overrides = {}) {
       assert.equal(operation.request.followRedirects, false);
       return overrides.onUse ? overrides.onUse(signal) : response();
     },
-  });
+  };
+  let exchange;
   const sender = createHydrogenSenderFixture({
     directory, initialize: true, candidateCommit: '0'.repeat(40), now: () => state.at,
     observe: () => Buffer.from(JSON.stringify({
@@ -89,7 +95,7 @@ function setup(t, overrides = {}) {
       },
       codex: { profileScope: 'f'.repeat(64), includedAllowanceAvailable: true, paidFallbackPossible: false },
     })),
-    exchangeFixture,
+    exchangeFixture: (...args) => exchange(...args),
   });
   t.after(() => {
     sender.close();
@@ -97,6 +103,7 @@ function setup(t, overrides = {}) {
   });
   const prepared = sender.prepare();
   planDigest = prepared.digest;
+  exchange = (overrides.createExchange ?? createHydrogenBoundaryExchangeFixture)(ports, planDigest, order);
   assert.equal(prepared.plan.evidence.projectScope, scope.projectScope);
   assert.equal(prepared.plan.evidence.keyScope, scope.keyScope);
   return {
@@ -254,4 +261,237 @@ test('Stop discards a reply already pending inside the credential port', async t
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(fixture.order, ['resolve', 'connect', 'custody', 'use', 'close']);
   await assert.rejects(fixture.send(), { name: 'AbortError' });
+});
+
+const encode = record => Buffer.from(JSON.stringify(record));
+const rule = Object.freeze({ family: 4, protocol: 'tcp', address: syntheticAddress, port: 443 });
+const closes = ['close', 'retire', 'cleanup'];
+
+function setupArm64(t, overrides = {}) {
+  const evidence = {};
+  const retired = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  const fixture = setup(t, {
+    ...overrides,
+    createExchange(ports, planDigest, order) {
+      const binding = {
+        attemptScope: planDigest, capsuleScope: '1'.repeat(64),
+        supervisorScope: '2'.repeat(64), policyScope: '3'.repeat(64),
+      };
+      const approvedGuest = { ...binding, brokerUid: 1001 };
+      const current = { observedAtMs: epoch, expiresAtMs: epoch + 10_000 };
+      evidence.policy = {
+        ...binding, ...current, platform: 'linux-arm64', defaultAction: 'drop',
+        soleEgress: true, exclusiveWriter: true, allow: [rule],
+      };
+      evidence.broker = {
+        ...approvedGuest, ...current, brokerScope: scope.brokerScope, authenticatedHandoff: true,
+        connectorReleased: true, independentDialDenied: true, otherReadersDenied: true,
+      };
+      evidence.cleanup = {
+        ...binding, permitAbsent: true, socketAbsent: true, credentialHandleAbsent: true, capsuleAbsent: true,
+      };
+      let policyReads = 0;
+      const exchange = createArm64HydrogenBrokerFixture({
+        ...ports, approvedGuest,
+        async observePolicy(guest, signal) {
+          assert.deepEqual(guest, approvedGuest);
+          order.push('policy');
+          const bytes = await overrides.onPolicy?.(++policyReads, evidence.policy, signal);
+          return bytes ?? encode(evidence.policy);
+        },
+        observeBroker() {
+          order.push('broker');
+          return encode(evidence.broker);
+        },
+        async retirePermit(guest) {
+          assert.deepEqual(guest, approvedGuest);
+          order.push('retire');
+          await overrides.onRetire?.();
+          retired.resolve();
+        },
+        async observeCleanup(guest) {
+          assert.deepEqual(guest, approvedGuest);
+          assert.ok(order.includes('retire'));
+          if (order.includes('connect')) assert.ok(order.includes('close'));
+          order.push('cleanup');
+          await overrides.onCleanup?.();
+          return encode({ observedAtMs: ports.now(), ...evidence.cleanup });
+        },
+      });
+      return async (...args) => {
+        try {
+          const reply = await exchange(...args);
+          finished.resolve({ reply });
+          return reply;
+        } catch (error) {
+          finished.resolve({ error });
+          throw error;
+        }
+      };
+    },
+  });
+  return { ...fixture, evidence, retired: retired.promise, finished: finished.promise };
+}
+
+test('ARM64 exact peer is read back before dial and again before one credential use', async t => {
+  const fixture = setupArm64(t);
+  assert.deepEqual(await fixture.send(), {
+    status: 'OFFLINE_RESERVATION_RECORDED', planDigest: fixture.planDigest,
+    executionPermitted: false, finding: 'missing_validation',
+  });
+  await assert.rejects(fixture.send(), /mismatched/);
+  assert.deepEqual(fixture.order, ['resolve', 'policy', 'connect', 'broker', 'custody', 'policy', 'use', ...closes]);
+});
+
+test('ARM64 mismatched approval leaves policy, peer, and credential ports untouched', async t => {
+  const fixture = setupArm64(t);
+  await assert.rejects(fixture.send('1'.repeat(64)), /mismatched/);
+  assert.deepEqual(fixture.order, []);
+});
+
+test('ARM64 missing, stale, or overbroad policy fails before dial', async t => {
+  for (const [name, change] of [
+    ['wrong platform', { platform: 'linux-amd64' }],
+    ['wrong approved attempt', { attemptScope: '5'.repeat(64) }],
+    ['wrong capsule', { capsuleScope: '5'.repeat(64) }],
+    ['wrong supervisor', { supervisorScope: '5'.repeat(64) }],
+    ['wrong policy generation', { policyScope: '5'.repeat(64) }],
+    ['expired', { expiresAtMs: epoch }],
+    ['accept by default', { defaultAction: 'accept' }],
+    ['alternate egress path', { soleEgress: false }],
+    ['mutable by a worker', { exclusiveWriter: false }],
+    ['extra permit', { allow: [rule, { ...rule, port: 8443 }] }],
+    ['wrong address', { allow: [{ ...rule, address: '198.51.100.44' }] }],
+    ['wrong port', { allow: [{ ...rule, port: 8443 }] }],
+    ['alternate protocol', { allow: [{ ...rule, protocol: 'udp' }] }],
+    ['alternate family', { allow: [{ ...rule, family: 6 }] }],
+  ]) {
+    await t.test(name, async t => {
+      const fixture = setupArm64(t);
+      Object.assign(fixture.evidence.policy, change);
+      await assert.rejects(fixture.send(), /egress policy rejected/);
+      assert.deepEqual(fixture.order, ['resolve', 'policy', 'retire', 'cleanup']);
+    });
+  }
+  await t.test('absent readback', async t => {
+    const fixture = setupArm64(t, { onPolicy: () => Buffer.alloc(0) });
+    await assert.rejects(fixture.send(), /observation rejected/);
+    assert.deepEqual(fixture.order, ['resolve', 'policy', 'retire', 'cleanup']);
+  });
+});
+
+test('ARM64 policy drift, TLS drift, and stale custody block credential use', async t => {
+  for (const [name, options, update, error] of [
+    ['policy replaced during custody', { onPolicy(read, policy) {
+      if (read === 2) policy.policyScope = '9'.repeat(64);
+    } }, () => {}, /egress policy rejected/],
+    ['permit expiry changed during custody', { onPolicy(read, policy) {
+      if (read === 2) policy.expiresAtMs--;
+    } }, () => {}, /egress policy rejected/],
+    ['permit expires during custody', { onCustody(state) { state.at += 10_000; } },
+      () => {}, /egress policy rejected/],
+    ['untrusted certificate', {}, state => { state.peer.trustVerified = false; }, /TLS peer rejected/],
+    ['wrong connected address', {}, state => { state.peer.address = '198.51.100.44'; }, /TLS peer rejected/],
+    ['key generation changed', {}, state => { state.custody.generation = '9'.repeat(64); }, /custody rejected/],
+    ['unbound enrollment', {}, state => { state.custody.enrollmentBound = false; }, /custody rejected/],
+  ]) {
+    await t.test(name, async t => {
+      const fixture = setupArm64(t, options);
+      update(fixture.state);
+      await assert.rejects(fixture.send(), error);
+      assert.ok(fixture.order.includes('connect'));
+      assert.ok(!fixture.order.includes('use'));
+      assert.deepEqual(fixture.order.slice(-3), closes);
+    });
+  }
+});
+
+test('ARM64 reply after permit expiry is withheld and cleanup still runs', async t => {
+  const fixture = setupArm64(t, { onUse() {
+    fixture.state.at += 10_000;
+    return response();
+  } });
+  await assert.rejects(fixture.send(), /egress policy rejected/);
+  assert.deepEqual(fixture.order.slice(-4), ['use', ...closes]);
+});
+
+test('ARM64 broker identity, exclusive credential custody, and handoff must be verified', async t => {
+  for (const [name, change] of [
+    ['replacement broker', { brokerScope: '9'.repeat(64) }],
+    ['wrong user', { brokerUid: 1002 }],
+    ['root user', { brokerUid: 0 }],
+    ['unauthenticated handoff', { authenticatedHandoff: false }],
+    ['connector retained a socket', { connectorReleased: false }],
+    ['independent dialing available', { independentDialDenied: false }],
+    ['another identity can read', { otherReadersDenied: false }],
+    ['stale broker readback', { expiresAtMs: epoch }],
+  ]) {
+    await t.test(name, async t => {
+      const fixture = setupArm64(t);
+      Object.assign(fixture.evidence.broker, change);
+      await assert.rejects(fixture.send(), /broker custody rejected/);
+      assert.deepEqual(fixture.order, ['resolve', 'policy', 'connect', 'broker', ...closes]);
+    });
+  }
+});
+
+test('ARM64 Stop retires the permit while a readback or a late reply is pending', async t => {
+  for (const [name, options, steps] of [
+    ['policy readback', wait => ({ onPolicy: wait }), ['resolve', 'policy', 'retire', 'cleanup']],
+    ['credential reply', wait => ({ async onUse(signal) {
+      await wait(signal);
+      return response();
+    } }), ['resolve', 'policy', 'connect', 'broker', 'custody', 'policy', 'use', 'retire', 'close', 'cleanup']],
+    ['cleanup readback', wait => ({ onCleanup: wait }),
+      ['resolve', 'policy', 'connect', 'broker', 'custody', 'policy', 'use', ...closes]],
+  ]) {
+    await t.test(name, async t => {
+      const started = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const closed = Promise.withResolvers();
+      const fixture = setupArm64(t, {
+        ...options(async () => {
+          started.resolve();
+          await release.promise;
+        }),
+        onClose: closed.resolve,
+      });
+      const sending = fixture.send();
+      const rejection = assert.rejects(sending, { name: 'AbortError' });
+      try {
+        await Promise.race([started.promise, sending]);
+        fixture.stop();
+        fixture.stop();
+        await rejection;
+        await fixture.retired;
+        if (steps.includes('close')) await closed.promise;
+      } finally {
+        release.resolve();
+      }
+      assert.equal((await fixture.finished).error?.name, 'AbortError');
+      assert.deepEqual(fixture.order, steps);
+      await assert.rejects(fixture.send(), { name: 'AbortError' });
+    });
+  }
+});
+
+test('ARM64 incomplete cleanup withholds the finding and consumes the attempt', async t => {
+  for (const [name, change, options] of [
+    ['permit remains', { permitAbsent: false }, {}],
+    ['socket remains', { socketAbsent: false }, {}],
+    ['credential remains', { credentialHandleAbsent: false }, {}],
+    ['capsule remains', { capsuleAbsent: false }, {}],
+    ['foreign capsule readback', { capsuleScope: '9'.repeat(64) }, {}],
+    ['stale readback', { observedAtMs: epoch - 1 }, {}],
+    ['retirement error', {}, { onRetire() { throw new Error('synthetic retirement failure'); } }],
+  ]) {
+    await t.test(name, async t => {
+      const fixture = setupArm64(t, options);
+      Object.assign(fixture.evidence.cleanup, change);
+      await assert.rejects(fixture.send(), /cleanup unverified/);
+      await assert.rejects(fixture.send(), /mismatched/);
+      assert.equal(fixture.order.filter(step => step === 'retire').length, 1);
+    });
+  }
 });
