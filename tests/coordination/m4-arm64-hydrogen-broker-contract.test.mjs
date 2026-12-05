@@ -4,7 +4,10 @@ import test from 'node:test';
 import {
   inspectArm64HydrogenBrokerPreflight, inspectArm64HydrogenBrokerReceipt,
 } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-broker-contract.mjs';
-import { inspectArm64HydrogenGuestManifest } from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
+import {
+  inspectArm64HydrogenGuestImages, inspectArm64HydrogenGuestManifest,
+} from '../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs';
+import { newcFixture, squashfsFixture } from '../fixtures/coordination/hydrogen-guest-image-bytes.mjs';
 
 const ns = 'urn:dosai:proposal:m4-arm64-hydrogen-broker:';
 const epoch = 1_800_000_000_000;
@@ -409,4 +412,44 @@ test('boot composition requires exact inventories bound to their images and inst
   assert.equal(inspectArm64HydrogenGuestManifest({
     ...bytes, rootInventoryBytes: Buffer.concat([bytes.rootInventoryBytes, Buffer.from('\n')]),
   }).reason, 'BOOT_COMPOSITION_REJECTED');
+});
+
+test('image inspection derives both inventories and holds when the supplied image bytes drift', () => {
+  const f = guestFixture();
+  function imageEntries(inventory) {
+    return inventory.entries.map(row => {
+      if (row.type === 'directory') return row;
+      const role = row.path === '/init' ? 'earlyInit' :
+        row.path.startsWith('/etc/') ? 'egressPolicy' : row.path.split('-').at(-1);
+      const data = Buffer.from('FIXTURE:' + row.path);
+      const pin = rawPin(data);
+      Object.assign(row, pin);
+      f.manifest.components[role] = pin;
+      if (role !== 'earlyInit') f.broker.plan.pins[role] = pin.sha256;
+      return { ...row, data };
+    });
+  }
+  const initramfsBytes = newcFixture(imageEntries(f.initramfs));
+  const rootFilesystemBytes = squashfsFixture(imageEntries(f.root), { compressed: true });
+  for (const [inventory, image] of [[f.initramfs, initramfsBytes], [f.root, rootFilesystemBytes]]) {
+    const pin = rawPin(image);
+    inventory.imageSha256 = pin.sha256;
+    inventory.imageSizeBytes = pin.sizeBytes;
+    f.manifest.images[inventory.imageRole] = pin;
+    f.broker.plan.pins[inventory.imageRole] = pin.sha256;
+  }
+  const bytes = guestInput(f);
+  const result = inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes, rootFilesystemBytes,
+    initramfsInventoryBytes: undefined, rootInventoryBytes: undefined });
+  assert.deepEqual(result, inspectArm64HydrogenGuestManifest(bytes));
+  assert.equal(result.reason, 'SYNTHETIC_BOOT_COMPOSITION_MATCHED');
+  assert.equal(result.guestExecutionAuthorized, false);
+
+  const changedInitramfs = Buffer.from(initramfsBytes);
+  const marker = changedInitramfs.indexOf('FIXTURE:/init');
+  assert.notEqual(marker, -1);
+  changedInitramfs[marker] ^= 1;
+  assert.equal(inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes: changedInitramfs, rootFilesystemBytes }).reason,
+    'BOOT_COMPOSITION_REJECTED');
+  assert.equal(inspectArm64HydrogenGuestImages({ ...bytes, initramfsBytes }).reason, 'GUEST_IMAGE_REJECTED');
 });

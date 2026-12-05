@@ -114,16 +114,34 @@ the check even when the fixture record digests are recomputed.
 
 This is a separate, runtime-ineligible Hydrogen proposal. It leaves the
 [accepted p3 guest manifest v2](../architecture/schemas/v2/guest-artifact-manifest.schema.json)
-and its disabled network stack intact. Inventory and kernel configuration
-fixtures establish only source-level consistency. This checker derives no
-inventory from an image, verifies no real kernel configuration or image
-bytes, and returns `HOLD` even for a matching synthetic composition.
+and its disabled network stack intact. `inspectArm64HydrogenGuestManifest`
+checks supplied declarations. `inspectArm64HydrogenGuestImages` derives both
+inventories from caller-supplied image buffers and compares their exact
+digests and contents to the same manifest. Invalid or missing image bytes
+hold the image route even when matching declared inventory records are supplied.
+
+The [in-memory readers](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-inventory.mjs)
+produce the existing ordered `guest-inventory:1` records, including the raw
+image SHA-256 and the SHA-256 of each decoded regular file.
+
+| Image | Offline reader profile |
+| --- | --- |
+| Initramfs | One raw `070701` newc CPIO archive with four-byte alignment, one trailer and zero-only padding. Directories and single-link regular files only. Compressed, CRC-format and concatenated archives are outside this profile. [Linux initramfs buffer format](https://www.kernel.org/doc/html/v6.12/driver-api/early-userspace/buffer-format.html) |
+| SquashFS | Little-endian 4.0 with basic directory and file inodes, stored or zlib-compressed blocks, and a UID/GID table. This profile excludes fragments, sparse blocks, hard links, extended inodes, xattrs, and export tables. References and recorded sizes must cover their tables and data without overlap. [SquashFS on-disk layout](https://github.com/AgentD/squashfs-tools-ng/blob/master/doc/format.adoc) |
+
+Both readers limit image size to 16 MiB and inventory size to 256 entries.
+SquashFS also caps metadata blocks and total decoded file bytes. They reject
+unsafe or duplicate names and unsupported entry types. No files are unpacked,
+images mounted, or guest code executed. The checks establish fixture byte and
+inventory consistency. Kernel behavior, guest executable architecture, and
+runtime admission retain their own gates. Matching evidence still returns `HOLD`.
 
 Run the [offline contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs)
 with pinned Node 24.18.0.
 
 ```sh
-"$node_binary" --test tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs
+"$node_binary" --test tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs \
+  tests/coordination/m4-arm64-hydrogen-guest-inventory.test.mjs
 ```
 
 On-device work stays on hold while approved boot artifacts or launch
