@@ -7,9 +7,11 @@ const supervisor = fileURLToPath(new URL('../local-coordination-pilot/dashboard-
 const ready = 'CLIENTS_READY\n';
 const stopped = 'CLIENTS_STOPPED\n';
 
-function startClients(root, signal, onReady) {
+function startClients(root, signal, onReady, googleAcp) {
   return new Promise(resolve => {
-    const child = spawn('/usr/bin/python3', ['-I', '-B', supervisor, root], {
+    const args = ['-I', '-B', supervisor, root];
+    if (googleAcp) args.push('--google-acp');
+    const child = spawn('/usr/bin/python3', args, {
       cwd: root, env: { PATH: '/usr/bin:/bin' }, shell: false,
       stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
     });
@@ -18,7 +20,8 @@ function startClients(root, signal, onReady) {
     let invalid = false;
     let statusEnded = false;
     const stop = () => child.stdin.end();
-    const deadline = setTimeout(() => child.kill('SIGTERM'), 60_000);
+    // Leave room for preflight, two startup deadlines, the dwell and bounded cleanup.
+    const deadline = setTimeout(() => child.kill('SIGTERM'), 110_000);
     child.stdin.on('error', () => { invalid = true; });
     const status = child.stdio[3];
     status.on('error', () => { invalid = true; stop(); });
@@ -53,7 +56,7 @@ function startClients(root, signal, onReady) {
   });
 }
 
-export function createClientStartupCheck(root, publish, { confirm, start = startClients }) {
+export function createClientStartupCheck(root, publish, { confirm, start = startClients, googleAcp = false }) {
   let attempt;
   let phase = 'idle';
   let workersReady = false;
@@ -62,7 +65,7 @@ export function createClientStartupCheck(root, publish, { confirm, start = start
   function view() {
     return {
       mode: 'client-check', reviewerModel: hydrogenModel, roles: pilotRoles('carbon'),
-      phase, active: Boolean(attempt), workersReady, notice, events: [], tasks: {}, revision: 0,
+      phase, active: Boolean(attempt), workersReady, googleAcp, notice, events: [], tasks: {}, revision: 0,
     };
   }
 
@@ -80,9 +83,9 @@ export function createClientStartupCheck(root, publish, { confirm, start = start
       const clean = await start(root, signal, () => {
         if (signal.aborted) return;
         workersReady = true;
-        notice = 'Codex stdio ready. Hydrogen handshake held.';
+        notice = googleAcp ? 'Codex and Antigravity stdio ready' : 'Codex stdio ready. Hydrogen handshake held.';
         publish(view());
-      });
+      }, googleAcp);
       phase = clean ? 'stopped' : 'blocked';
       notice = clean ? 'Client processes stopped' : 'Client startup or cleanup held';
     } catch {

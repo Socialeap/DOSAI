@@ -210,14 +210,17 @@ def read_json(data):
     return json.loads(data, object_pairs_hook=unique_json)
 
 
-def read_messages(process, *, lines, decode=read_json, timeout=None):
-    deadline = time.monotonic() + (STARTUP_SECONDS if timeout is None else timeout)
+def read_messages(process, *, lines, decode=read_json, timeout=None, deadline=None):
+    if deadline is None:
+        expires_at = time.monotonic() + (STARTUP_SECONDS if timeout is None else timeout)
+        deadline = lambda: expires_at
     pending = b''
     total = 0
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        while time.monotonic() < deadline:
-            if not selector.select(max(0, deadline - time.monotonic())):
+        while True:
+            remaining = deadline() - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
                 break
             chunk = os.read(process.stdout.fileno(), 8192)
             if not chunk:
