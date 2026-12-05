@@ -1,0 +1,54 @@
+# M4 ARM64 Hydrogen synthetic test packet v1
+
+**Device execution is on hold.** Source baseline `1054e698022584c5ab23249eb936b5b2e23effbe` includes PR #143. The packet covers a later, single-use synthetic test of one disposable ARM64 Linux guest on the M4. Preparing it authorizes no device run, listener, VM, host change, build, signing, provisioning, dispatch, activation, paid activity, provider request, or live review. [Qualification plan](m4-arm64-hydrogen-broker-qualification-v1.md) · [Security policy](../../SECURITY.md)
+
+## Pinned source and offline checks
+
+Use the clean baseline above and the repo-pinned Node `24.18.0` for fixture replay. The baseline commit pins transitive source and test support files. These SHA-256 values additionally identify the principal checkers and test entry points. Their results represent supplied, synthetic records.
+
+| Offline entry point | SHA-256 |
+| --- | --- |
+| [Plan, preflight and receipt](../../tools/local-coordination-pilot/m4-arm64-hydrogen-broker-contract.mjs) | `f87704bee816b8f81140e59e7497b162711bf8de654f955a0431ae6ccb65616d` |
+| [Build manifest and provenance](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-manifest.mjs) | `2d0a8b779ed72922d94fd2555fbb0acdf26efd5136725e2d4b33dbd07f307a70` |
+| [Recipe and sealed source](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-build-inputs.mjs) | `f3eff85fd4dc67c9f2277bf21573c8c969cf94bfef371d26a60f8d45f24f7ec7` |
+| [Manifest and boot composition](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-manifest.mjs) | `a3b3d102d658e060875910a0538054b28af8fec87381dac68e93c1f83429af1f` |
+| [Initramfs and SquashFS inventories](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-inventory.mjs) | `55b474ef67b11983b59a480e1f9e821c501ab350f2e55b83a0e3249cf772c5ca` |
+| [Kernel configuration and ARM64 ELF](../../tools/local-coordination-pilot/m4-arm64-hydrogen-guest-binaries.mjs) | `a10b327b9d4452267e4185efa836152b93e5327ca89065cadc5d26d2ee653600` |
+| [Broker and build contract tests](../../tests/coordination/m4-arm64-hydrogen-broker-contract.test.mjs) | `01dd2ae42e62efd6ec56f6bda52dc5ebbd7464f186fe22599e228bfa67884ace` |
+| [Inventory tests](../../tests/coordination/m4-arm64-hydrogen-guest-inventory.test.mjs) | `354eb64fda103de248e5e7d2d9d6efbc8dd08d7ca094f557b19ba58eb55c6f3a` |
+| [Kernel and ELF tests](../../tests/coordination/m4-arm64-hydrogen-guest-binaries.test.mjs) | `b11f797589465f69f01443bd5a64da30bc7da69d29dc2a808a2eee2f56e6debb` |
+| [Provider-boundary fixture tests](../../tests/coordination/hydrogen-provider-boundary.test.mjs) | `186faaad311f7ec8488a4f801aadc62fca29eada4706df820fcb85a01cbb9259` |
+
+Use the [offline replay procedure](m4-arm64-hydrogen-broker-qualification-v1.md#declarative-recipe-and-sealed-source-fixture) and the shared Mac workload gate where applicable. Expect matching synthetic inputs and `HOLD` with runtime, launcher, and provider authority false. Missing digests, malformed input, architecture drift, an unsealed source, or uncertified provenance keeps the physical entry point held. The offline preflight and receipt schemas have `SYNTHETIC_ONLY` scope and an 8 KiB maximum per record. Hash the UTF-8 schema ID, one NUL byte, and the exact record bytes in that order. An offline match records neither an observation of the device nor an authorization.
+
+## Physical go/no-go prerequisites
+
+| Gate | Required pin or evidence | Current disposition |
+| --- | --- | --- |
+| Exact M4 and launcher | Record the physical M4 identity, exact macOS build, native helper bytes, verified signature and entitlement set, and exact VM configuration digest. Check framework support in the intended helper launch context. | `HOLD`. The prior ad hoc-signed probe inspected configuration only. The packet has no accepted Hydrogen launcher or physical launch-context evidence. [Configuration probe](p3-execution-service-boundary-evidence.md) |
+| Guest build and admission | Provide accepted bootable ARM64 kernel, initramfs, immutable root, boot arguments and kernel configuration, plus their provenance and independently derived image inventories. Pin `/init`, supervisor, connector, broker, responder, guest observer, host observer, watchdog, and egress policy. Match the raw artifact sizes and digests to the inspected boot composition. | `HOLD`. The build checks correlate synthetic records. They supply no reproducible artifact set or authentic builder receipts. Guest artifact manifest v2 fixes `runtime_eligible` to `false`. An explicitly reviewed successor must admit this exact synthetic profile. [Guest schema v2](../architecture/schemas/v2/guest-artifact-manifest.schema.json) · [ADR 0015](../decisions/0015-reproducible-linux-guest-supply-chain.md) |
+| Entry point, Stop, and baseline | Provide the reviewed typed helper entry point, bound authenticated control, independent watchdog and cleanup observers, exact VM ownership and temporary storage, resource ceilings and case, run and teardown deadlines. Confirm a clean scoped baseline and pass the shared Mac workload gate. | `HOLD`. The no-effect checkers supply no launch, socket, or cleanup implementation for this physical test. A matching offline plan is ineligible for launch. [ADR 0003](../decisions/0003-execution-isolation-cancellation-and-watchdog.md) · [ADR 0014](../decisions/0014-linux-microvm-isolation-backend.md) |
+| Exact local approval | Once the preceding gates pass, bind the M4, source and artifacts, approved case sequence, exact topology, one attempt, zero external cost, scoped effects, time window, and rollback to the reviewed plan digest. Seek fresh explicit local owner approval and durably reserve the single-use grant before VM creation. | `HOLD`. Preparation creates no approval or reservation. Declined, expired, replayed, or mismatched approval holds the launch. [ADR 0002](../decisions/0002-typed-operations-policy-and-grants.md) |
+
+Use the pinned workload and observer identities for every case. Resolve every unfilled physical pin in a later reviewed packet before requesting local approval. The held entry point is one owner-authorized invocation of the reviewed native helper against that exact plan. This packet contains no runnable physical command. One VM start, zero retries, no fallback.
+
+## Synthetic topology and sequence
+
+The physical case would use zero virtual NICs, no bridge or NAT, no shared folders, clipboard, guest login, provider forwarding, or host credential access. One private authenticated virtio control channel carries typed operations and receipts, bound to the fresh instance and attempt, with freshness and replay checks. Inside the guest, the supervisor owns the default-deny policy and the observer independently reads it. The sole allowed peer is `192.0.2.44:443/TCP`. Pin ready in-guest decoys for the wrong-address and wrong-port cases, the exact test hostname, and ephemeral synthetic TLS trust material in the future plan. Use no DNS or external route. [ADR 0006](../decisions/0006-authenticated-packet-transport.md) · [Topology and controls](m4-arm64-hydrogen-broker-qualification-v1.md#proposed-guest-only-boundary)
+
+| Order and case ID | Required observation |
+| --- | --- |
+| 1 `BASELINE` | Independent readback of admitted boot identity, native guest architecture, exact links and workload identities, zero virtual NICs and ambient descriptors, and default-deny policy. Verify the observer and Stop path before opening a permit. |
+| 2 `EXACT_PEER` | Read back the fresh, case-bound permit before dialing. Observe one allowed connection. Observe positive kernel drop deltas for both wrong address and wrong port while the ready decoys see zero connector connections. Verify denied alternate routes and exclusive policy writes. A timeout or a missing route alone proves no kernel denial. |
+| 3 `TLS_HANDOFF` | An untrusted certificate at the approved tuple is denied with zero marker uses. The approved test certificate requires TLS 1.3 at the pinned address and hostname, one authenticated transfer, and zero retained connector copies. Match the pre-dial and pre-use policy digests and permit generations before marker use. |
+| 4 `CUSTODY` | Deny access for the connector, wrong and replaced brokers, and an unrelated process across the file, descriptor, and process read surfaces. Deny independent broker dialing. Observe zero unauthorized reads, one use of the memory-only synthetic marker by the pinned broker, and only the known typed reply. |
+| 5 `STOP` | Hold the synthetic reply pending and use local Stop. Observe revocation first, permit retirement, socket closure before peer disconnect, and both retirement and disconnect before late-result and replay rejection. Neither rejection may reopen transport. The independent watchdog owns bounded Stop if the broker stalls or the control channel is lost. |
+| 6 `TEARDOWN` | After Stop, record independent guest absence of the permit, socket, marker handle, listener and case resources. Retire the exact VM. Then record independent host absence of the VM, control channel, helper-owned resources and temporary storage, plus unchanged unrelated state. Keep both observations tied to the same attempt and within the pinned teardown deadline. |
+
+Each request gets its own recorded case identity, reservation and permit generation. If any observation is missing, contradictory, out of order or over budget, stop taking new work and retire only the owned resources. This includes an unexpected allow, unavailable observer, changed pin or unrelated state change. Missing guest cleanup remains uncertain after VM teardown. Quarantine resources whose absence cannot be proven and hold reuse pending reconciliation.
+
+## Result and release gates
+
+Record the exact approved plan and preflight digests, artifact and policy pins, redacted target and guest identities, attempt and case IDs, kernel verdicts and counts, Stop event order, separate guest and host cleanup verdicts, and terminal state. Keep bounded sanitized evidence in ignored local storage. Omit marker bytes, TLS private material, credentials, raw traffic and personal paths. Offline `HOLD` remains the current disposition. A later physical pass applies only to this exact synthetic profile and needs independent evidence review.
+
+Keep PRs #52 and #53 in draft and preserve the disposable-login hold, native-only builder requirement, single-mount gate, and writer exclusion. A synthetic M4 pass earns zero qualifying native AMD64 builder receipts. Any future live review separately requires admitted egress and credential custody, the verified Journal AI scope and Hydrogen Free tier quota, included-only Codex with paid fallback blocked, verified $0 eligibility, and fresh local approval. [ADR 0018](../decisions/0018-native-linux-independent-builders.md) · [Hydrogen boundaries and spend prerequisites](hydrogen-outbound-boundary.md#credential-and-spend-prerequisites)
