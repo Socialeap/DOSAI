@@ -142,6 +142,24 @@ remains initialize-only. A later session proof needs a separately reviewed local
 transport fence that confines the internal listener and denies provider egress.
 [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
 
+### Direct Hydrogen review fixture
+
+The offline API fixture exercises the same synthetic checklist review using the
+Gemini Developer API's `gemini-4-hydrogen:generateContent` JSON format. The
+request contains one synthetic input, one candidate, a 256-token output limit,
+and the existing finding schema. It supplies no tools, grounding, or attachments.
+The parser requires the pinned model identifier, one completed text candidate,
+and an allowlisted finding. Provider error responses and late results are held.
+
+The fixture runs in process through the existing approval, assignment, progress,
+result, and Stop checks. It has no HTTP transport, credential handling, or
+dashboard mode. A live variant requires a separately reviewed outbound boundary,
+fresh readback of the selected AI Studio project's Free tier and Hydrogen quota,
+the Codex spend gate, and explicit local approval. Use only synthetic data with a
+Free tier project. Keep the Antigravity ACP session qualification separate.
+[Gemini API request format](https://aistudio.google.com/api-reference/generate-content/generate-content) ·
+[Hydrogen model and pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen#pricing)
+
 ## Scope of the first real-agent pilot
 
 Use one synthetic project and two confirmed local executor sessions first. Both Codex and Claude Code document local stdio MCP support. That establishes a candidate transport. The pilot still needs to prove identity binding, update delivery from each actual executor, catch-up after a restart, and automatic task pickup in an already-running session. A project path or model-supplied role field cannot grant write authority. Keep the interface limited to reading the shared record, assigning a fixture task as the lead, and saving status or completion as its assignee. Review the adapter contract before configuring either client, then add the third agent after the two-agent path passes. [Codex MCP](https://developers.openai.com/codex/mcp) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)
