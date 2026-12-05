@@ -122,7 +122,7 @@
       if (saved.notice) status.textContent = saved.notice;
       if (saved.workersReady) {
         byId('state-codex').textContent = 'Identity verified · stdio ready';
-        byId('state-carbon').textContent = 'Harness verified and stopped';
+        byId('state-carbon').textContent = saved.googleAcp ? 'Identity verified · ACP ready' : 'Harness verified and stopped';
       }
     } else if (managed) {
       document.body.dataset.reviewMode = 'managed';

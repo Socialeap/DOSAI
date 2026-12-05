@@ -76,3 +76,39 @@ test('uncertain cleanup holds the client check', async () => {
   assert.equal(result.phase, 'blocked');
   assert.equal(result.workersReady, false);
 });
+
+test('the opt-in Antigravity check shows ACP readiness and holds Stopped until cleanup', async () => {
+  const reached = Promise.withResolvers();
+  const cleanup = Promise.withResolvers();
+  let observe;
+  let finished;
+  const check = createClientStartupCheck('/private/fixture', record => observe(record), {
+    confirm: async () => true,
+    googleAcp: true,
+    start(_root, signal, ready, googleAcp) {
+      assert.equal(googleAcp, true);
+      ready();
+      reached.resolve(signal);
+      return cleanup.promise;
+    },
+  });
+  const { nodes } = mountDashboard({
+    dosaiProject: {
+      view: async () => check.view(),
+      subscribe(callback) { observe = callback; },
+      run() { finished = check.run(); return finished; },
+      stop: async () => check.stop(),
+    },
+  });
+  await setImmediate();
+  nodes.get('run').trigger('click');
+  const signal = await reached.promise;
+  assert.equal(nodes.get('session-status').textContent, 'Codex and Antigravity stdio ready');
+  assert.equal(nodes.get('state-carbon').textContent, 'Identity verified · ACP ready');
+  nodes.get('stop').trigger('click');
+  assert.equal(signal.aborted, true);
+  assert.equal(check.view().notice, 'Stopping client check');
+  cleanup.resolve(true);
+  assert.equal((await finished).phase, 'stopped');
+  assert.equal(nodes.get('session-status').textContent, 'Client processes stopped');
+});

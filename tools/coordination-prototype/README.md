@@ -95,6 +95,30 @@ its exit. A dedicated supervisor pipe carries the sanitized status. The
 check also ends automatically after 12 seconds of readiness.
 This mode sends zero model requests and creates no project database.
 
+### Antigravity ACP startup check
+
+Use `--client-acp-check "$review_dir"` for the stdio variant. Supply the same
+pinned Codex App Server and Node 24.18.0 builds. The third file is `agy`, the
+`antigravity` member of the Google CLI 1.5.24 macOS ARM64 archive. Stage that
+single file in the private input directory without running the installer.
+
+- [Google CLI release archive](https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/darwin-arm/cli_mac_arm64.tar.gz)
+- Archive SHA-512
+  `5cb17fd5932e686d715b87eb4a5b901d8d23a3350aad73210f4e1ec8efdce9058a0d2401084598eecfea6bd074b0efac2c5ae874a56ea3552d4af96091197e28`
+
+The supervisor rechecks both workers' executable digests and signatures.
+Approve **Check connections** in the native dialog. Antigravity receives
+one ACP v1 `initialize` request with empty client capabilities. Both workers
+run with networking denied and fresh private profiles. **Stop** closes the
+startup check after both workers exit, stdout reaches EOF, and their process
+groups are absent. The check also stops automatically after 12 seconds of
+readiness.
+
+This verifies the Google client transport and cancellation. Model selection,
+authentication, session creation, and inference remain gated. The ACP check
+requires no provider credentials and creates no project database.
+[Google ACP documentation](https://antigravity.google/docs/cli/acp)
+
 ## Scope of the first real-agent pilot
 
 Use one synthetic project and two confirmed local executor sessions first. Both Codex and Claude Code document local stdio MCP support. That establishes a candidate transport. The pilot still needs to prove identity binding, update delivery from each actual executor, catch-up after a restart, and automatic task pickup in an already-running session. A project path or model-supplied role field cannot grant write authority. Keep the interface limited to reading the shared record, assigning a fixture task as the lead, and saving status or completion as its assignee. Review the adapter contract before configuring either client, then add the third agent after the two-agent path passes. [Codex MCP](https://developers.openai.com/codex/mcp) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)

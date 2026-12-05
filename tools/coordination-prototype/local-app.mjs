@@ -30,7 +30,8 @@ function privatePath(path, directory) {
 
 async function start() {
   const args = process.argv.slice(2);
-  const clientCheck = args[0] === '--client-check';
+  const googleAcp = args[0] === '--client-acp-check';
+  const clientCheck = googleAcp || args[0] === '--client-check';
   const hydrogen = args[0] === '--hydrogen-review';
   const managed = clientCheck || hydrogen || args[0] === '--managed-review';
   const mode = hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
@@ -100,11 +101,13 @@ async function start() {
     return decision.response === 1;
   }
   const controller = clientCheck ? createClientStartupCheck(root, publish, {
+    googleAcp,
     async confirm(signal) {
       const decision = await dialog.showMessageBox(window, {
         type: 'question', title: 'Approve DOSAI client check',
         message: 'Check local client startup?',
-        detail: 'Start the pinned Codex App Server and Google harness with provider networking denied. ' +
+        detail: 'Start the pinned Codex App Server and ' + (googleAcp ? 'Antigravity CLI' : 'Google harness') +
+          ' with provider networking denied. ' +
           'This check sends zero model requests.',
         buttons: ['Cancel', 'Check startup'], defaultId: 0, cancelId: 0, signal,
       });
