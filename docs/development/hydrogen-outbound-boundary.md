@@ -151,6 +151,50 @@ restriction. The separate signed IPC and Keychain qualification remains
 pending. The fixture stages zero provider credentials and uses no DNS,
 provider connection, model request, or host configuration change.
 
+### Network Extension exact-peer candidate
+
+Apple identifies the Network Extension content filter as the supported
+macOS API for TCP and UDP flow filtering. The local SDK exposes an IPv4
+address, prefix, port, protocol and direction in `NENetworkRule`. A
+`NEFilterDataProvider` can inspect the numeric remote endpoint and
+OS-supplied source audit tokens of a socket flow. PF is outside the product
+path because Apple does not support its rules as application API.
+[Apple TN3165](https://developer.apple.com/documentation/technotes/tn3165-packet-filter-is-not-api) ·
+[Apple socket flow API](https://developer.apple.com/documentation/networkextension/nefiltersocketflow)
+
+```sh
+"$HOME/.local/bin/codex-heavy" /opt/homebrew/bin/python3 -I -B \
+  tests/fixtures/coordination/hydrogen-network-extension-peer-probe.py
+```
+
+The standalone probe compiles against the installed macOS SDK and reads back
+the Apple rule object for one numeric IPv4 address, TCP port and outbound
+direction. It compares real Darwin socket peer tuples against the proposed
+decision logic with invented audit tokens and lease times. The fixture tests
+alternate address, port, family, protocol and direction, missing endpoint or
+source identity, a different source process, an unusable lease, replay, and Stop.
+The rules request a callback without granting egress. Include explicit
+loopback callback rules for synthetic tests because unmatched loopback
+flows use the platform's default allow behavior.
+
+**Enforcement hold.** The fixture creates no system extension and applies
+no filter settings. On-device enforcement needs a signed and provisioned
+content-filter system extension and separate approval for installation,
+activation, and rollback. The observed Mac has no DOSAI system extension
+registered. Treat SDK rule readback and local decisions as feasibility
+evidence. The probe reports the hold with exit 2 after a passing fixture.
+[Apple TN3134](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment) ·
+[Apple system extension activation](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers)
+
+The next native gate must observe the real callback for the isolated
+connector and prove that decoy listeners receive no traffic. Verify
+endpoint availability at the first verdict, direct process attribution,
+and denial of another address, port, IPv6, UDP, and stale lease. Exercise
+filter loss and connector Stop while the test is active. Prove the protected
+connector cannot dial during loss or rollback, unrelated traffic remains
+unaffected, and the original filter state is restored. Keep provider
+connections and credential enrollment held through this qualification.
+
 ## Approval, reservation, and Stop
 
 Bind the candidate commit, attempt, exact request, verified scopes, expiry,
