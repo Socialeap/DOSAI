@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { createHydrogenOutboundFixture } from '../../tools/local-coordination-pilot/hydrogen-outbound-fixture.mjs';
 import { hydrogenApiReviewRequest } from '../../tools/local-coordination-pilot/hydrogen-api-review.mjs';
 import { openHydrogenReservationFixture } from '../../tools/local-coordination-pilot/hydrogen-reservation-fixture.mjs';
+import { createHydrogenSenderFixture } from '../../tools/local-coordination-pilot/hydrogen-sender-fixture.mjs';
 
 const epoch = 1_800_000_000_000;
 const candidateCommit = 'a'.repeat(40);
@@ -30,6 +31,20 @@ function makeFixture(record = evidence(), reservation) {
     candidateCommit, observe: () => Buffer.from(JSON.stringify(record)), now: () => time, reservation,
   });
   return { fixture, record, setTime(value) { time = value; } };
+}
+
+function response() {
+  return { status: 200, body: Buffer.from(JSON.stringify({
+    modelVersion: 'gemini-4-hydrogen',
+    candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: '{"finding":"missing_validation"}' }] } }],
+  })) };
+}
+
+function senderFixture(directory, exchangeFixture, { initialize = true, record = evidence(), now = () => epoch } = {}) {
+  return createHydrogenSenderFixture({
+    directory, initialize, candidateCommit, now,
+    observe: () => Buffer.from(JSON.stringify(record)), exchangeFixture,
+  });
 }
 
 test('binds one mock reservation to the exact synthetic request, executable candidate and scope', () => {
@@ -149,6 +164,122 @@ test('reopening rejects missing, damaged or redirected storage', t => {
   writeFileSync(target, 'keep', { mode: 0o600 });
   symlinkSync(target, path);
   assert.throws(() => openHydrogenReservationFixture(directory), /custody rejected/);
+});
+
+test('offline sender commits the slot before exchanging exactly the approved request', async t => {
+  const directory = privateDirectory(t);
+  let called = 0;
+  const sender = senderFixture(directory, (request, { signal }) => {
+    called++;
+    assert.equal(signal.aborted, false);
+    assert.equal(request, approval.plan.request);
+    assert.deepEqual(request, {
+      ...hydrogenApiReviewRequest, origin: 'https://' + service, maxAttempts: 1, followRedirects: false,
+    });
+    const observer = openHydrogenReservationFixture(directory);
+    try {
+      assert.equal(observer.reserve('1'.repeat(64)), false);
+    } finally {
+      observer.close();
+    }
+    return response();
+  });
+  const approval = sender.prepare();
+  try {
+    const receipt = await sender.send({ planDigest: approval.digest }, new AbortController().signal);
+    assert.deepEqual(receipt, {
+      status: 'OFFLINE_RESERVATION_RECORDED', planDigest: approval.digest,
+      executionPermitted: false, finding: 'missing_validation',
+    });
+    assert.equal(called, 1);
+  } finally {
+    sender.close();
+  }
+});
+
+test('destination overrides, a different plan digest, and quota drift block the fixture exchange', async t => {
+  for (const variant of ['override', 'digest', 'quota']) {
+    const record = evidence();
+    const sender = senderFixture(privateDirectory(t), () => assert.fail('Unexpected exchange.'), { record });
+    try {
+      const { digest } = sender.prepare();
+      const approval = { planDigest: digest };
+      if (variant === 'override') approval.origin = 'https://alternate.invalid';
+      if (variant === 'digest') approval.planDigest = 'e'.repeat(64);
+      if (variant === 'quota') record.google.quotaAvailable = false;
+      await assert.rejects(sender.send(approval, new AbortController().signal), /digest|mismatched|rejected/);
+    } finally {
+      sender.close();
+    }
+  }
+});
+
+test('a plan expiring between durable reservation and exchange cannot start an exchange', async t => {
+  const directory = privateDirectory(t);
+  const times = [epoch, epoch + 59_999, epoch + 60_000];
+  const sender = senderFixture(directory, () => assert.fail('Expired plan reached exchange.'), {
+    now: () => times.shift(),
+  });
+  try {
+    const { digest } = sender.prepare();
+    await assert.rejects(sender.send({ planDigest: digest }, new AbortController().signal), /plan expired/);
+    const reopened = openHydrogenReservationFixture(directory);
+    try {
+      assert.equal(reopened.reserve('e'.repeat(64)), false);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    sender.close();
+  }
+});
+
+test('redirect and service failures consume the slot and cannot retry after reopening', async t => {
+  for (const status of [307, 429, 503]) {
+    const directory = privateDirectory(t);
+    let calls = 0;
+    const sender = senderFixture(directory, () => {
+      calls++;
+      return { status, body: Buffer.alloc(0) };
+    });
+    const signal = new AbortController().signal;
+    try {
+      const { digest } = sender.prepare();
+      await assert.rejects(sender.send({ planDigest: digest }, signal), /response rejected/);
+      assert.equal(calls, 1);
+    } finally {
+      sender.close();
+    }
+    const reopened = senderFixture(directory, () => assert.fail('Unexpected retry.'), { initialize: false });
+    try {
+      const { digest } = reopened.prepare();
+      await assert.rejects(reopened.send({ planDigest: digest }, signal), /already closed/);
+    } finally {
+      reopened.close();
+    }
+  }
+});
+
+test('Stop cancels the active exchange and discards a finding that arrives later', async t => {
+  const directory = privateDirectory(t);
+  const started = Promise.withResolvers();
+  const responseReady = Promise.withResolvers();
+  const sender = senderFixture(directory, (_request, { signal }) => {
+    started.resolve(signal);
+    return responseReady.promise;
+  });
+  try {
+    const { digest } = sender.prepare();
+    const reply = sender.send({ planDigest: digest }, new AbortController().signal);
+    const exchangeSignal = await started.promise;
+    sender.stop();
+    assert.equal(exchangeSignal.aborted, true);
+    await assert.rejects(reply, { name: 'AbortError' });
+    responseReady.resolve(response());
+    await assert.rejects(sender.send({ planDigest: digest }, new AbortController().signal), { name: 'AbortError' });
+  } finally {
+    sender.close();
+  }
 });
 
 test('rejects paid or unverified scopes, mismatched project keys, and raw secret fields', () => {
