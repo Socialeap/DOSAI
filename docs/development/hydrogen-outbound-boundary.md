@@ -4,6 +4,9 @@ Status: offline validation. This proposal requires owner review before a
 network or credential handler is implemented. ADR 0002 governs approval and
 grant consumption. ADR 0003 governs isolation and cancellation.
 
+See [Hydrogen feasibility without Apple Developer membership](hydrogen-no-membership-feasibility.md)
+for the source-only assessment of an alternative to the held macOS filter.
+
 ## Exact operation
 
 The worker receives the existing synthetic empty-input review. The outbound
