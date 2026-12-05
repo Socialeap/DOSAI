@@ -1,7 +1,7 @@
 """Offline checks for the startup-only RPC and dashboard control channel."""
 
 import importlib.util
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import os
 from pathlib import Path
 import unittest
@@ -42,12 +42,38 @@ class DashboardStartupTest(unittest.TestCase):
                     check.read_google_startup(Mock(), iter([reply]))
                 self.assertEqual(send.call_count, 1)
 
-    def test_worker_stop_rejects_trailing_rpc(self):
-        with patch.object(check.startup, 'terminate_ready'), \
-                patch.object(check.startup, 'wait_for_cancellation') as wait:
-            with self.assertRaisesRegex(check.startup.Hold, 'Unexpected worker shutdown output'):
-                check.finish_worker(Mock(), Path('/fixture/agy'), iter([{'method': 'session/request_permission'}]))
-        wait.assert_not_called()
+    def test_shutdown_gets_a_fresh_deadline_and_checks_buffered_output(self):
+        for trailing, rejection in (
+            (b'', None),
+            (b'{"method":"session/request_permission"}\n', 'Unexpected worker shutdown output'),
+            (b'{"method":', 'Incomplete startup reply'),
+        ):
+            with self.subTest(trailing=trailing):
+                reader, writer = os.pipe()
+                clock = [0]
+                with os.fdopen(reader, 'rb') as stdout, os.fdopen(writer, 'wb') as pipe, \
+                        patch.object(check.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(check.startup, 'terminate_ready', side_effect=lambda *_: pipe.close()), \
+                        patch.object(check.startup, 'wait_for_cancellation') as wait, \
+                        patch.object(check.startup, 'require_group_absent') as absent:
+                    child = Mock(stdout=stdout, pid=123)
+                    deadline = check.WorkerReplyDeadline()
+                    clock[0] = 9
+                    pipe.write(b'{"id":1,"result":{}}\n' + trailing)
+                    pipe.flush()
+                    with closing(check.startup.read_messages(child, lines=True, deadline=deadline)) as replies:
+                        self.assertEqual(next(replies), {'id': 1, 'result': {}})
+                        clock[0] = 21
+                        if rejection:
+                            with self.assertRaisesRegex(check.startup.Hold, rejection):
+                                check.finish_worker(child, Path('/fixture/agy'), replies, deadline)
+                            wait.assert_not_called()
+                            absent.assert_not_called()
+                        else:
+                            check.finish_worker(child, Path('/fixture/agy'), replies, deadline)
+                            wait.assert_called_once()
+                            absent.assert_called_once_with(123)
+                    self.assertEqual(deadline(), 24)
 
     def test_codex_connection_sends_only_fixed_no_turn_messages(self):
         child = Mock()

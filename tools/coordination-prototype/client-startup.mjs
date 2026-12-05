@@ -20,7 +20,8 @@ function startClients(root, signal, onReady, googleAcp) {
     let invalid = false;
     let statusEnded = false;
     const stop = () => child.stdin.end();
-    const deadline = setTimeout(() => child.kill('SIGTERM'), 60_000);
+    // Leave room for preflight, two startup deadlines, the dwell and bounded cleanup.
+    const deadline = setTimeout(() => child.kill('SIGTERM'), 110_000);
     child.stdin.on('error', () => { invalid = true; });
     const status = child.stdio[3];
     status.on('error', () => { invalid = true; stop(); });
