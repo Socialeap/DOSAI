@@ -186,7 +186,7 @@ def scoped_process(binary, client, home, args, *, status_on_stderr=False,
     # only a bounded response and reports closed status labels.
     child = subprocess.Popen(['/usr/bin/sandbox-exec', '-p', profile(binary, home),
                               str(binary), *args], cwd=home / 'work', env=local_environment(client, home),
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=own_session,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True, start_new_session=own_session,
                              stderr=subprocess.STDOUT if status_on_stderr else subprocess.DEVNULL)
     try:
         yield child
@@ -411,7 +411,7 @@ def verify_claude_mcp_catalog(child, replies):
     raise Hold('Claude did not confirm the single empty MCP server.')
 
 
-def claude_mcp_startup(binary, home):
+def claude_mcp_startup(binary, home, *, on_ready=None):
     config = {'mcpServers': {CLAUDE_FIXTURE_SERVER: {'type': 'sdk', 'name': CLAUDE_FIXTURE_SERVER}}}
     args = [*CLAUDE_STREAM_ARGS, '--mcp-config', json.dumps(config)]
     with scoped_process(binary, 'claude', home, args, own_session=True) as child:
@@ -444,6 +444,8 @@ def claude_mcp_startup(binary, home):
                 raise Hold('Claude did not finish empty MCP catalog discovery.')
 
             verify_claude_mcp_catalog(child, replies)
+            if on_ready is not None:
+                on_ready(child, binary)
             terminate_ready(child, binary)
             deadline = time.monotonic() + 3
             for _ in replies:
@@ -527,7 +529,7 @@ fs.unlinkSync(marker);
         require_group_absent(child.pid)
 
 
-def verify_claude_mcp_startup(binary, node):
+def verify_claude_mcp_startup(binary, node, *, on_ready=None):
     with tempfile.TemporaryDirectory(prefix='dosai-claude-mcp-startup-', dir=PILOT) as folder:
         root = Path(folder)
         private_directory(root)
@@ -547,7 +549,7 @@ def verify_claude_mcp_startup(binary, node):
             require_group_absent(child.pid)
         if any((home / 'config').iterdir()) or claude_auth(worker, home) != 'SIGNED_OUT':
             raise Hold('The Claude Code startup check requires an empty signed-out profile.')
-        claude_mcp_startup(worker, home)
+        claude_mcp_startup(worker, home, on_ready=on_ready)
         if os.path.lexists(home / 'config/.credentials.json'):
             raise Hold('The Claude Code startup check unexpectedly created a credential file.')
     print(json.dumps({'status': 'PASS', 'scope': 'SIGNED_OUT_EMPTY_MCP_STARTUP',
@@ -566,7 +568,7 @@ def require_group_absent(group):
     raise Hold('The startup session still has a process group.')
 
 
-def app_server_startup(binary, home, *, strict_config=False, profile=app_server_profile):
+def app_server_startup(binary, home, *, strict_config=False, profile=app_server_profile, on_ready=None):
     if any((home / 'config').iterdir()):
         raise Hold('The startup proof requires empty app-server configuration.')
     params = {'clientInfo': {'name': 'dosai-private-beta', 'version': '0.1.0'}}
@@ -592,6 +594,8 @@ def app_server_startup(binary, home, *, strict_config=False, profile=app_server_
                         requirements.keys() - {'requirements', 'supportsIndependentSpeedModes'} or
                         (speed_modes is not None and type(speed_modes) is not bool)):
                     raise Hold('The App Server did not report empty managed requirements.')
+                if on_ready is not None:
+                    on_ready(child, binary)
                 terminate_ready(child, binary)
                 deadline = time.monotonic() + 3
                 for _ in replies:
@@ -618,12 +622,12 @@ def staged_app_server(binary, node, profile):
             raise Hold('The startup proof unexpectedly created a credential file.')
 
 
-def verify_app_server_startup(binary, node, *, strict_config=False):
+def verify_app_server_startup(binary, node, *, strict_config=False, on_ready=None):
     profile = app_server_policy_probe_profile if strict_config else app_server_profile
     if strict_config:
         require_no_managed_codex_policy()
     with staged_app_server(binary, node, profile) as (app_server, home):
-        app_server_startup(app_server, home, strict_config=strict_config, profile=profile)
+        app_server_startup(app_server, home, strict_config=strict_config, profile=profile, on_ready=on_ready)
     if strict_config:
         require_no_managed_codex_policy()
     print(json.dumps({

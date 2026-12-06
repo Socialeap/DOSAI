@@ -322,7 +322,8 @@ class StartupLauncherTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(launcher.main([flag, '/fixture/app-server', '/fixture/node']), 0)
             profile = launcher.app_server_policy_probe_profile if strict_config else launcher.app_server_profile
-            self.assertEqual(launch.call_args.kwargs, {'strict_config': strict_config, 'profile': profile})
+            self.assertEqual(launch.call_args.kwargs, {'strict_config': strict_config, 'profile': profile,
+                                                      'on_ready': None})
             self.assertIs(fence.call_args.kwargs['profile'], profile)
             self.assertEqual(managed_policy.call_count, 2 if strict_config else 0)
             receipt = json.loads(output.getvalue())
@@ -471,6 +472,8 @@ class StartupLauncherTest(unittest.TestCase):
                     pass
         spawn.assert_called_once()
         self.assertEqual(set(spawn.call_args.kwargs['env']), {'HOME', 'TMPDIR', 'PATH', 'CODEX_HOME'})
+        self.assertIs(spawn.call_args.kwargs['close_fds'], True)
+        self.assertNotIn('pass_fds', spawn.call_args.kwargs)
         child.kill.assert_called_once_with()
         child.wait.assert_called_once_with(timeout=3)
         child.stdin.close.assert_called_once_with()

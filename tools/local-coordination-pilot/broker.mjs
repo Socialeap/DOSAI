@@ -122,12 +122,11 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
     return saved;
   }
 
-  function bind(actor) {
+  function bindScoped(actor, catalog) {
     requireOpen();
     if ((actor !== roles.lead && actor !== roles.review) || leases.has(actor) || readProject().phase !== 'running') {
       throw new Error('Pilot endpoint rejected.');
     }
-    const catalog = actor === roles.lead ? leadTools : specialistTools;
     const lease = ++generation;
     let resultRead = false;
     leases.set(actor, lease);
@@ -192,7 +191,13 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
   }
 
   return Object.freeze({
-    bind,
+    bind(actor) {
+      return bindScoped(actor, actor === roles.lead ? leadTools : specialistTools);
+    },
+    bindStartup(actor) {
+      if (project.mode !== 'local-mcp-review') throw new Error('Startup binding requires a local fixture project.');
+      return bindScoped(actor, []);
+    },
     stop() {
       revoke();
       return project.stop();
