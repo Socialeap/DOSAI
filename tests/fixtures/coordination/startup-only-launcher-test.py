@@ -170,7 +170,58 @@ class StartupLauncherTest(unittest.TestCase):
                 contextlib.redirect_stdout(receipt):
             self.assertEqual(launcher.verify(Path('/isolated'), (None, None, None), rehearsal=False), 2)
         self.assertIn('"live_launch_permitted": false', receipt.getvalue())
+        self.assertIn('"scope": "CACHED_AUTH_STARTUP_ONLY"', receipt.getvalue())
         self.assertIn('"status": "HOLD"', receipt.getvalue())
+
+    def test_signed_in_check_requires_both_isolated_files_before_running_canaries_or_clients(self):
+        for missing in launcher.CLIENTS:
+            with self.subTest(missing=missing), \
+                    tempfile.TemporaryDirectory(prefix='dosai-startup-', dir=launcher.PILOT) as name:
+                root = Path(name)
+                launcher.prepare(root)
+                for client, filename in launcher.CREDENTIAL_FILES.items():
+                    if client != missing:
+                        (root / client / 'config' / filename).touch(mode=0o600)
+                with patch.object(launcher, 'verify_fence') as fence, \
+                        patch.object(launcher, 'codex_startup') as codex, \
+                        patch.object(launcher, 'claude_startup') as claude:
+                    with self.assertRaisesRegex(launcher.Hold, f'{missing} is missing'):
+                        launcher.verify(root, (None, None, None), rehearsal=False)
+                fence.assert_not_called()
+                codex.assert_not_called()
+                claude.assert_not_called()
+
+    def test_signed_in_check_holds_on_file_drift_before_or_after_worker_startup(self):
+        for stage, codex_calls, claude_calls in [
+            ('verify_fence', 0, 0), ('codex_startup', 1, 0), ('claude_startup', 1, 1),
+        ]:
+            with self.subTest(stage=stage), \
+                    tempfile.TemporaryDirectory(prefix='dosai-startup-', dir=launcher.PILOT) as name:
+                root = Path(name)
+                launcher.prepare(root)
+                for client, filename in launcher.CREDENTIAL_FILES.items():
+                    (root / client / 'config' / filename).touch(mode=0o600)
+                target = root / 'claude/config/.credentials.json'
+
+                def drift(*_args, **_kwargs):
+                    if stage == 'claude_startup':
+                        target.write_text('synthetic in-place modification')
+                    else:
+                        replacement = target.with_name('synthetic-replacement')
+                        replacement.touch(mode=0o600)
+                        replacement.replace(target)
+                    return {'codex_startup': 'CHATGPT', 'claude_startup': 'CLAUDE_SUBSCRIPTION'}.get(stage)
+
+                with patch.object(launcher, 'verify_fence') as fence, \
+                        patch.object(launcher, 'codex_startup', return_value='CHATGPT') as codex, \
+                        patch.object(launcher, 'claude_startup', return_value='CLAUDE_SUBSCRIPTION') as claude, \
+                        contextlib.redirect_stdout(io.StringIO()) as receipt:
+                    {'verify_fence': fence, 'codex_startup': codex, 'claude_startup': claude}[stage].side_effect = drift
+                    with self.assertRaisesRegex(launcher.Hold, 'credential file metadata changed'):
+                        launcher.verify(root, (None, None, None), rehearsal=False)
+                self.assertEqual(codex.call_count, codex_calls)
+                self.assertEqual(claude.call_count, claude_calls)
+                self.assertEqual(receipt.getvalue(), '')
 
     def test_signed_out_rehearsal_holds_before_startup_when_a_cached_account_is_present(self):
         for auth, start, mode in [('codex_auth', launcher.codex_startup, 'CHATGPT'),

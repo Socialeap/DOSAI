@@ -114,16 +114,27 @@ def validate_profile(root):
             raise Hold('The working directory must be empty.')
 
 
-def validate_credential_metadata(root):
+def validate_credential_metadata(root, *, required=False):
+    identities = {}
     for client, filename in CREDENTIAL_FILES.items():
         path = root / client / 'config' / filename
         try:
             info = path.lstat()
         except FileNotFoundError:
+            if required:
+                raise Hold(f'{client} is missing its isolated credential file.') from None
             continue
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
                 stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise Hold('Vendor credential storage is not an owner-only regular file.')
+        identities[client] = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+    return identities
+
+
+def require_same_credential_metadata(root, expected):
+    validate_profile(root)
+    if validate_credential_metadata(root, required=True) != expected:
+        raise Hold('Isolated credential file metadata changed during the startup check.')
 
 
 def local_environment(client, home):
@@ -787,15 +798,21 @@ def verify_app_server_policy_baseline(binary, node):
 
 def verify(root, binaries, rehearsal):
     validate_profile(root)
-    validate_credential_metadata(root)
+    expected_files = validate_credential_metadata(root, required=not rehearsal)
     codex, claude, node = binaries
     verify_fence(node)
-    codex_mode = codex_startup(codex, root / 'codex', signed_out_only=rehearsal)
-    claude_mode = claude_startup(claude, root / 'claude', signed_out_only=rehearsal)
-    receipt = {'codex': codex_mode, 'claude': claude_mode, 'startup_cancelled': True,
+    modes = {}
+    for client, binary, start in (('codex', codex, codex_startup), ('claude', claude, claude_startup)):
+        if not rehearsal:
+            require_same_credential_metadata(root, expected_files)
+        modes[client] = start(binary, root / client, signed_out_only=rehearsal)
+    receipt = {**modes, 'startup_cancelled': True,
                'inference_requests': 0, 'live_launch_permitted': False}
+    if not rehearsal:
+        require_same_credential_metadata(root, expected_files)
+        receipt['scope'] = 'CACHED_AUTH_STARTUP_ONLY'
     expected = ('SIGNED_OUT', 'SIGNED_OUT') if rehearsal else ('CHATGPT', 'CLAUDE_SUBSCRIPTION')
-    receipt['status'] = 'PASS' if (codex_mode, claude_mode) == expected else 'HOLD'
+    receipt['status'] = 'PASS' if (modes['codex'], modes['claude']) == expected else 'HOLD'
     print(json.dumps(receipt))
     return 0 if receipt['status'] == 'PASS' else 2
 
