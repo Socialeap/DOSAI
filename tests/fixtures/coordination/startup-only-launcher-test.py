@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -70,12 +71,13 @@ class StartupLauncherTest(unittest.TestCase):
         event = {'type': 'control_response', 'response': {
             'request_id': 'dosai-startup-only', 'subtype': 'success', 'response': {'pid': child.pid}}}
         with patch.object(launcher, 'claude_auth', return_value='CLAUDE_SUBSCRIPTION'), \
-                patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)), \
+                patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
                 patch.object(launcher, 'read_messages', return_value=(row for row in [event])), \
                 patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel:
             self.assertEqual(launcher.claude_startup('/pinned/claude', Path('/isolated')), 'CLAUDE_SUBSCRIPTION')
         send.assert_called_once_with(child, {'type': 'control_request', 'request_id': 'dosai-startup-only',
                                              'request': {'subtype': 'initialize'}})
+        self.assertIs(spawn.call_args.kwargs['profile'], launcher.claude_stream_profile)
         cancel.assert_called_once()
 
     def test_claude_rejects_another_process_claiming_readiness(self):
@@ -125,6 +127,7 @@ class StartupLauncherTest(unittest.TestCase):
                          ['initialize', 'mcp_status', 'mcp_status'])
         self.assertEqual(sent[3]['response']['response']['mcp_response']['result'], {'tools': []})
         self.assertTrue(set(launcher.CLAUDE_FLAGS).issubset(spawn.call_args.args[3]))
+        self.assertIs(spawn.call_args.kwargs['profile'], launcher.claude_stream_profile)
         self.assertTrue(spawn.call_args.kwargs['own_session'])
         trace.absent.assert_called_once_with(42)
 
@@ -184,6 +187,62 @@ class StartupLauncherTest(unittest.TestCase):
         self.assertIn('(deny mach-lookup)', profile)
         self.assertIn('(subpath "/System/Library/Keychains")', profile)
         self.assertIn('(subpath "/private/var/db")', profile)
+
+    def test_claude_stream_profile_adds_one_literal_read_to_the_existing_fence(self):
+        data = Path('/private/var/db/timezone/tz/2026f.1.0/icutz/icutz44l.dat')
+        binary, home = Path('/fixture/bin'), Path('/fixture/home')
+        with patch.object(launcher, 'claude_timezone_data', return_value=data):
+            self.assertEqual(launcher.claude_stream_profile(binary, home).splitlines(),
+                             [*launcher.sandbox_profile(binary, home).splitlines(),
+                              f'(allow file-read-data (literal "{data}"))'])
+
+    def test_claude_icu_readback_requires_a_trusted_file_and_directory_chain(self):
+        canonical = Path('/private/var/db/timezone/tz/2026f.1.0/icutz/icutz44l.dat')
+
+        def apple_metadata(path):
+            return Mock(st_mode=(stat.S_IFREG | 0o644 if path == canonical else stat.S_IFDIR | 0o755), st_uid=0)
+
+        with patch.object(Path, 'resolve', return_value=canonical) as resolve, \
+                patch.object(Path, 'lstat', autospec=True, side_effect=apple_metadata), \
+                patch.object(launcher.os, 'access', return_value=False):
+            self.assertEqual(launcher.claude_timezone_data(), canonical)
+        resolve.assert_called_once_with(strict=True)
+
+        for unsafe, metadata in [
+            (canonical, Mock(st_mode=stat.S_IFLNK | 0o777, st_uid=0)),
+            (canonical, Mock(st_mode=stat.S_IFREG | 0o644, st_uid=501)),
+            (canonical.parent, Mock(st_mode=stat.S_IFDIR | 0o775, st_uid=0)),
+        ]:
+            with self.subTest(unsafe=unsafe, metadata=metadata), \
+                    patch.object(Path, 'resolve', return_value=canonical), \
+                    patch.object(Path, 'lstat', autospec=True,
+                                 side_effect=lambda path: metadata if path == unsafe else apple_metadata(path)), \
+                    patch.object(launcher.os, 'access', return_value=False):
+                with self.assertRaisesRegex(launcher.Hold, 'system-owned and read-only'):
+                    launcher.claude_timezone_data()
+
+        with patch.object(Path, 'resolve', return_value=canonical), \
+                patch.object(Path, 'lstat', autospec=True, side_effect=apple_metadata), \
+                patch.object(launcher.os, 'access', side_effect=lambda path, _mode: path == canonical.parent):
+            with self.assertRaisesRegex(launcher.Hold, 'system-owned and read-only'):
+                launcher.claude_timezone_data()
+
+    def test_claude_icu_scope_or_availability_drift_holds_before_spawn(self):
+        for resolved, error in [
+            (Path('/private/var/db/not-timezone/icutz44l.dat'), None),
+            (Path('/System/Library/Keychains/SystemRootCertificates.keychain'), None),
+            (None, FileNotFoundError),
+            (None, RuntimeError),
+        ]:
+            with self.subTest(resolved=resolved, error=error), \
+                    patch.object(Path, 'resolve', return_value=resolved, side_effect=error), \
+                    patch.object(Path, 'lstat') as metadata, patch.object(launcher.subprocess, 'Popen') as spawn:
+                with self.assertRaisesRegex(launcher.Hold, 'ICU time-zone data'):
+                    with launcher.scoped_process(Path('/fixture/bin'), 'claude', Path('/fixture/home'), [],
+                                                 profile=launcher.claude_stream_profile):
+                        self.fail('Unverified ICU data reached startup')
+                metadata.assert_not_called()
+                spawn.assert_not_called()
 
     def test_profile_admission_rejects_symlinked_credentials_and_workspace_content(self):
         with tempfile.TemporaryDirectory(prefix='dosai-startup-', dir=launcher.PILOT) as name:

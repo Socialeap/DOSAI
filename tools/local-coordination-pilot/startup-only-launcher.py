@@ -25,6 +25,7 @@ PINS = (
     ('node', 120965360, 'ee6fb0e015284d83a91e8ec5213f43a157f8a392b58555301682892ba928c04a'),
 )
 PILOT = Path('/private/tmp')
+ICU_TIMEZONE_FILE = Path('/private/var/db/timezone/icutz/icutz44l.dat')
 CREDENTIAL_FILES = {'codex': 'auth.json', 'claude': '.credentials.json'}
 CLIENTS = tuple(CREDENTIAL_FILES)
 MAX_REPLY_BYTES = 32768
@@ -150,6 +151,30 @@ def sandbox_profile(binary, home):
 (deny file-write*)
 (allow file-write* (subpath {json.dumps(str(home))}) (literal "/dev/null"))
 (deny mach-lookup)'''
+
+
+def claude_timezone_data():
+    try:
+        data = ICU_TIMEZONE_FILE.resolve(strict=True)
+        if not re.fullmatch(r'/private/var/db/timezone/tz/[0-9]{4}[a-z]\.[0-9]+\.[0-9]+/icutz/icutz44l\.dat',
+                            str(data)):
+            raise Hold('The Claude startup ICU time-zone data path is unsupported.')
+        for path in (data, *data.parents):
+            info = path.lstat()
+            expected_type = stat.S_ISREG if path == data else stat.S_ISDIR
+            if (not expected_type(info.st_mode) or info.st_uid != 0 or
+                    info.st_mode & 0o022 or os.access(path, os.W_OK)):
+                raise Hold('The Claude startup ICU time-zone data is not system-owned and read-only.')
+    except (OSError, RuntimeError):
+        raise Hold('The Claude startup ICU time-zone data could not be verified.') from None
+    return data
+
+
+def claude_stream_profile(binary, home):
+    # ICU enumerates time zones during control startup, even without a prompt.
+    # Its public database lives beneath the otherwise denied /private/var/db.
+    data = json.dumps(str(claude_timezone_data()))
+    return sandbox_profile(binary, home) + f'\n(allow file-read-data (literal {data}))'
 
 
 def app_server_profile(binary, home):
@@ -336,7 +361,7 @@ def claude_startup(binary, home, *, signed_out_only=False):
     mode = claude_auth(binary, home)
     if signed_out_only and mode != 'SIGNED_OUT':
         raise Hold('Claude rehearsal requires a signed-out profile.')
-    with scoped_process(binary, 'claude', home, CLAUDE_STREAM_ARGS) as child:
+    with scoped_process(binary, 'claude', home, CLAUDE_STREAM_ARGS, profile=claude_stream_profile) as child:
         send(child, CLAUDE_INIT)
         with closing(read_messages(child, lines=True)) as replies:
             for reply in replies:
@@ -419,7 +444,7 @@ def verify_claude_mcp_catalog(child, replies):
 def claude_mcp_startup(binary, home, *, on_ready=None):
     config = {'mcpServers': {CLAUDE_FIXTURE_SERVER: {'type': 'sdk', 'name': CLAUDE_FIXTURE_SERVER}}}
     args = [*CLAUDE_STREAM_ARGS, '--mcp-config', json.dumps(config)]
-    with scoped_process(binary, 'claude', home, args, own_session=True) as child:
+    with scoped_process(binary, 'claude', home, args, profile=claude_stream_profile, own_session=True) as child:
         if os.getpgid(child.pid) != child.pid:
             raise Hold('The Claude startup process does not own a distinct process group.')
         step = 0
@@ -493,7 +518,9 @@ def verify_fence(node):
         decoy.listen()
         port = str(decoy.getsockname()[1])
         for client in CLIENTS:
-            with scoped_process(node, client, root / client, ['-e', CANARY, port, str(sibling)]) as child:
+            profile = claude_stream_profile if client == 'claude' else sandbox_profile
+            with scoped_process(node, client, root / client, ['-e', CANARY, port, str(sibling)],
+                                profile=profile) as child:
                 if child.wait(timeout=5) != 0:
                     raise Hold('The startup fence did not deny all canaries.')
 
@@ -548,7 +575,8 @@ def verify_claude_mcp_startup(binary, node, *, on_ready=None):
         sibling = root / 'outside'
         sibling.write_text('synthetic')
         home = root / 'claude'
-        with scoped_process(canary, 'claude', home, ['-e', CANARY, '1', str(sibling)], own_session=True) as child:
+        with scoped_process(canary, 'claude', home, ['-e', CANARY, '1', str(sibling)],
+                            profile=claude_stream_profile, own_session=True) as child:
             if child.wait(timeout=5) != 0:
                 raise Hold('The Claude Code startup fence did not deny every canary.')
             require_group_absent(child.pid)
