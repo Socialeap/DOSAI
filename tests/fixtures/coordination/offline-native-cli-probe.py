@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 
+# This request/catalog fixture retains the exact CLI used in its recorded proof.
 PINS = (
     ('codex', 280723744, '3ea20787e106af94573d3d6c19480aed93a1334b0dd32b6b04e2f780ce82cf4b'),
     ('2.1.314', 278848096, '21d6e7b9a6f07b4cfcb7df13760b3b72aa25e084e13a5354413382987ba832ed'),

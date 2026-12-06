@@ -82,3 +82,13 @@ route, and local owner session are approved under
 The protected bridge stays signed out pending these checks. Any later live
 run requires verified spend and fresh local approval. P5/P10 and native-builder
 gates remain in force. PRs #52 and #53 remain outside this proposal.
+
+### Claude vendor-source check
+
+Anthropic's current authentication documentation describes a macOS file
+fallback when a Keychain write is rejected and places the file under
+`CLAUDE_CONFIG_DIR` when set. The changelog tagged `v2.1.314` includes a
+historical macOS credential-file fix from 2.1.286. The 2.1.314 entry does
+not confirm that stock subscription login creates the file under the required
+sandbox denial. That exact setup remains on hold pending vendor confirmation
+or separately authorized qualification. [Anthropic authentication](https://code.claude.com/docs/en/authentication#credential-management) · [Changelog at v2.1.314](https://github.com/anthropics/claude-code/blob/v2.1.314/CHANGELOG.md)

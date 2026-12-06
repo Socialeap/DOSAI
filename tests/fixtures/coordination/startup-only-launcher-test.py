@@ -169,6 +169,22 @@ class StartupLauncherTest(unittest.TestCase):
         self.assertIn('"live_launch_permitted": false', receipt.getvalue())
         self.assertIn('"status": "HOLD"', receipt.getvalue())
 
+    def test_signed_out_rehearsal_holds_before_startup_when_a_cached_account_is_present(self):
+        for auth, start, mode in [('codex_auth', launcher.codex_startup, 'CHATGPT'),
+                                  ('claude_auth', launcher.claude_startup, 'CLAUDE_SUBSCRIPTION')]:
+            with self.subTest(auth=auth), patch.object(launcher, auth, return_value=mode), \
+                    patch.object(launcher, 'scoped_process') as spawn:
+                with self.assertRaisesRegex(launcher.Hold, 'requires a signed-out profile'):
+                    start(Path('/fixture/bin'), Path('/fixture/home'), signed_out_only=True)
+                spawn.assert_not_called()
+
+    def test_rehearsal_profile_denies_network_and_system_keychain_paths(self):
+        profile = launcher.sandbox_profile(Path('/fixture/bin'), Path('/fixture/home'))
+        self.assertIn('(deny network*)', profile)
+        self.assertIn('(deny mach-lookup)', profile)
+        self.assertIn('(subpath "/System/Library/Keychains")', profile)
+        self.assertIn('(subpath "/private/var/db")', profile)
+
     def test_profile_admission_rejects_symlinked_credentials_and_workspace_content(self):
         with tempfile.TemporaryDirectory(prefix='dosai-startup-', dir=launcher.PILOT) as name:
             root = Path(name)

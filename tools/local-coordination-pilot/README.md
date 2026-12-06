@@ -280,9 +280,11 @@ check is to verify the effective tool catalog and process boundary on the exact
 installed binaries. Version output, help text, and Codex feature rows provide
 limited offline evidence. This preflight has no launcher or approval interface.
 
-On the M4, Codex `0.169.0-alpha.11.1` in an empty profile reported
+In the earlier M4 check, Codex `0.169.0-alpha.11.1` in an empty profile reported
 `shell_tool` off and `unified_exec` on after explicit disable requests.
-The listing leaves the effective command tool surface unresolved. Claude Code
+The current metadata preflight checks the published standalone
+`0.174.0-alpha.17` executable. The earlier feature listing leaves the new
+pin's effective command tool surface unresolved. Claude Code
 `2.1.314` advertises restricted mode, safe mode, an empty built-in tool list,
 and strict MCP configuration. Restricted mode still admits managed settings.
 Verify the effective configuration before a model request. [Codex CLI
@@ -319,13 +321,14 @@ route nor a desktop MCP dependency.
 
 ### Check the offline request and cancellation
 
-On Apple silicon, use the pinned binaries from preflight and the Node 24.18.0
-macOS arm64 executable from the official archive. Pass the three absolute
-binary paths in the order below.
+The separate request/catalog fixture retains its original Codex
+`0.169.0-alpha.11.1` pin. Its evidence applies to that binary. On Apple
+silicon, pass the original CLI, pinned Claude Code, and Node 24.18.0 macOS
+arm64 executable as absolute paths.
 
 ```sh
 /usr/bin/python3 -I -B tests/fixtures/coordination/offline-native-cli-probe.py \
-  "$codex_binary" "$claude_binary" "$node_binary"
+  "$catalog_fixture_codex_binary" "$claude_binary" "$node_binary"
 ```
 
 The manual catalog test uses a temporary loopback listener with no upstream or
@@ -427,18 +430,21 @@ readiness, then stops the owned processes. Only status labels leave the probe.
 
 ### Offline rehearsal
 
-On the M4, use the canonical paths of the verified Codex
-`0.169.0-alpha.11.1`, Claude Code `2.1.314`, and Node `24.18.0` binaries.
-Assign them to the shell variables below. A binary update holds the probe until
-the new digest is reviewed.
+On the M4, use the canonical paths of the published standalone Codex
+`0.174.0-alpha.17`, Claude Code `2.1.314`, and Node `24.18.0` binaries.
+Name the staged standalone executable `codex`. Its digest comes from the
+[isolated credential-file proposal](../../docs/proposals/isolated-vendor-credential-files-v1.md).
+A different binary holds the probe until its digest is reviewed.
 
 ```sh
 /usr/bin/python3 -I -B tests/fixtures/coordination/startup-only-launcher-test.py
-/usr/bin/python3 -I -B tools/local-coordination-pilot/startup-only-launcher.py \
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tools/local-coordination-pilot/startup-only-launcher.py \
   --rehearse "$codex_binary" "$claude_binary" "$node_binary"
 ```
 
 The rehearsal requires two `SIGNED_OUT` results with `startup_cancelled` true.
+An unexpected cached account stops its probe before starting the control session.
 The macOS test fence is limited to this startup proof. It grants no native
 builder, P3 capsule, or live subscription worker authority.
 
