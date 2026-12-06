@@ -140,7 +140,12 @@ cleanup. App Server can initialize that connection after falling back to
 defaults.
 
 Run the separate strict probe before evaluating an authenticated session.
-It uses the same sandbox and starts no thread or turn.
+It reuses the disposable managed-policy probe profile. This adds only the
+two `cfprefsd` lookups and the scoped read of `apple.cfprefs.` shared memory
+described below. Ordinary preference reads and writes stay denied. The
+probe checks for managed policy before and after launch, runs the same
+network, file and subprocess canaries, and requires `configRequirements/read`
+to report no managed requirements. It sends no thread or turn requests.
 
 ```sh
 "$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
@@ -148,11 +153,9 @@ It uses the same sandbox and starts no thread or turn.
   --app-server-strict-startup "$app_server_binary" "$node_binary"
 ```
 
-On the M4, the pinned App Server's initialization-only exchange passed. An
-empty, credential-free `thread/start` under the same sandbox returned
-`-32600` after a managed-preferences synchronization warning. The strict
-probe must hold when the vendor refuses to load managed configuration.
-Preserve that policy check when qualifying a supported launch context.
+The base sandbox cannot synchronize macOS managed preferences. The strict
+probe still rejects configuration warnings, unexpected replies, and trailing
+messages through shutdown. A pass reports an empty-profile startup proof.
 [Pinned App Server configuration loading](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/src/lib.rs)
 
 Even a `STRICT_STARTUP_ONLY` receipt leaves the effective thread settings,
@@ -404,6 +407,27 @@ the new digest is reviewed.
 The rehearsal requires two `SIGNED_OUT` results with `startup_cancelled` true.
 The macOS test fence is limited to this startup proof. It grants no native
 builder, P3 capsule, or live subscription worker authority.
+
+### Empty Claude MCP catalog
+
+With the same pinned Claude and Node paths, use the separate signed-out
+control probe. It checks one in-process fixture MCP server with an empty tool
+catalog under the existing network, subprocess and Keychain fence.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tools/local-coordination-pilot/startup-only-launcher.py \
+  --claude-mcp-startup "$claude_binary" "$node_binary"
+```
+
+The pinned client may send one `ui_invalidate` notification for `ui.render`
+before acknowledging initialization. The probe checks the exact shape and
+discards it. It serves only MCP initialization and an empty tool listing,
+then reads connection status after discovery. A short, bounded status read
+window accounts for the client publishing discovery asynchronously. Replayed
+control requests, unexpected servers, tool calls and trailing messages hold
+the check. This probe establishes signed-out startup and cleanup without
+adding a broker binding, credential access, or live authority.
 
 ### Signed-in startup check
 
