@@ -465,6 +465,10 @@ adding a broker binding, credential access, or live authority.
 
 ### Signed-in startup check
 
+The [isolated vendor credential-file proposal](../../docs/proposals/isolated-vendor-credential-files-v1.md)
+records the proposed Codex CLI pin, Claude file-fallback dependency, and
+metadata checks that must pass before a protected signed-in proof.
+
 After source review, the owner creates a new isolated profile and authenticates
 directly through the stock vendor clients. Use the existing ADR 0022
 subscriptions and a separate browser profile. Keep billing settings as
