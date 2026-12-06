@@ -20,7 +20,7 @@ import time
 
 
 PINS = (
-    ('codex', 280723744, '3ea20787e106af94573d3d6c19480aed93a1334b0dd32b6b04e2f780ce82cf4b'),
+    ('codex', 278958208, 'c0fc1890b1675edf8ec32491d8dedda41e6c03f23f3566a57a970203ff6abf06'),
     ('2.1.314', 278848096, '21d6e7b9a6f07b4cfcb7df13760b3b72aa25e084e13a5354413382987ba832ed'),
     ('node', 120965360, 'ee6fb0e015284d83a91e8ec5213f43a157f8a392b58555301682892ba928c04a'),
 )
@@ -144,7 +144,8 @@ def sandbox_profile(binary, home):
 (allow process-exec (literal {json.dumps(str(binary))}))
 (deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/opt")
   (subpath "/Library") (subpath "/private/tmp") (subpath "/private/var/folders")
-  (subpath "/private/var/root") (subpath "/System/Volumes/Data"))
+  (subpath "/private/var/root") (subpath "/private/var/db")
+  (subpath "/System/Library/Keychains") (subpath "/System/Volumes/Data"))
 (allow file-read-data (literal {json.dumps(str(binary))}) (subpath {json.dumps(str(home))}))
 (deny file-write*)
 (allow file-write* (subpath {json.dumps(str(home))}) (literal "/dev/null"))
@@ -303,8 +304,10 @@ def codex_auth(binary, home):
     raise Hold('Codex reported an unsupported authentication mode.')
 
 
-def codex_startup(binary, home):
+def codex_startup(binary, home, *, signed_out_only=False):
     mode = codex_auth(binary, home)
+    if signed_out_only and mode != 'SIGNED_OUT':
+        raise Hold('Codex rehearsal requires a signed-out profile.')
     with scoped_process(binary, 'codex', home, [*CODEX_CONFIG, 'app-server', '--listen', 'stdio://']) as child:
         with closing(read_messages(child, lines=True)) as replies:
             send(child, CODEX_INIT)
@@ -329,8 +332,10 @@ def claude_auth(binary, home):
         raise Hold('Claude Code reported an unsupported authentication mode.')
 
 
-def claude_startup(binary, home):
+def claude_startup(binary, home, *, signed_out_only=False):
     mode = claude_auth(binary, home)
+    if signed_out_only and mode != 'SIGNED_OUT':
+        raise Hold('Claude rehearsal requires a signed-out profile.')
     with scoped_process(binary, 'claude', home, CLAUDE_STREAM_ARGS) as child:
         send(child, CLAUDE_INIT)
         with closing(read_messages(child, lines=True)) as replies:
@@ -757,8 +762,8 @@ def verify(root, binaries, rehearsal):
     validate_credential_metadata(root)
     codex, claude, node = binaries
     verify_fence(node)
-    codex_mode = codex_startup(codex, root / 'codex')
-    claude_mode = claude_startup(claude, root / 'claude')
+    codex_mode = codex_startup(codex, root / 'codex', signed_out_only=rehearsal)
+    claude_mode = claude_startup(claude, root / 'claude', signed_out_only=rehearsal)
     receipt = {'codex': codex_mode, 'claude': claude_mode, 'startup_cancelled': True,
                'inference_requests': 0, 'live_launch_permitted': False}
     expected = ('SIGNED_OUT', 'SIGNED_OUT') if rehearsal else ('CHATGPT', 'CLAUDE_SUBSCRIPTION')

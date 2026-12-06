@@ -5,8 +5,8 @@ import { inspectNativeReview } from '../../tools/local-coordination-pilot/native
 function observation() {
   return {
     codex: {
-      version: 'codex-cli 0.169.0-alpha.11.1\n',
-      sha256: '3ea20787e106af94573d3d6c19480aed93a1334b0dd32b6b04e2f780ce82cf4b',
+      version: 'codex-cli 0.174.0-alpha.17\n',
+      sha256: 'c0fc1890b1675edf8ec32491d8dedda41e6c03f23f3566a57a970203ff6abf06',
       help: '  --disable <FEATURE>\n  -s, --sandbox <MODE>\n  --ephemeral\n  --ignore-user-config\n  --output-schema <FILE>\n  --json\n',
       features: 'shell_tool  stable  false\nunified_exec  stable  true\nunified_exec_tty  stable  false\n' +
         'hooks  stable  false\nplugins  stable  false\napps  stable  false\nmulti_agent  deprecated  false\n',
@@ -21,7 +21,7 @@ function observation() {
   };
 }
 
-test('the observed unified execution discrepancy keeps live launch held', () => {
+test('enabled unified execution in the fixture keeps live launch held', () => {
   const verdict = inspectNativeReview(observation());
   assert.equal(verdict.status, 'HOLD');
   assert.equal(verdict.liveLaunchPermitted, false);
@@ -30,6 +30,15 @@ test('the observed unified execution discrepancy keeps live launch held', () => 
   });
   assert.deepEqual(verdict.clients.claude, { identityMatches: true, missingHelpFlags: [] });
   assert.ok(verdict.blockers.includes('CODEX_FEATURES_REPORTED_ENABLED'));
+});
+
+test('the bundled Codex variant fails the standalone identity check', () => {
+  const input = observation();
+  input.codex.sha256 = 'fc619f029971ada5ad68194b4fef0155f84d08d24378d8e07fde30ebf240ca30';
+  const verdict = inspectNativeReview(input);
+  assert.equal(verdict.clients.codex.identityMatches, false);
+  assert.ok(verdict.blockers.includes('CODEX_IDENTITY_DRIFT'));
+  assert.equal(verdict.liveLaunchPermitted, false);
 });
 
 test('even matching identities and all switches reported off confer no live authority', () => {

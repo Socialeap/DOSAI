@@ -3,8 +3,8 @@ import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 const limit = 64 * 1024;
 const observations = Object.freeze({
   codex: {
-    version: 'codex-cli 0.169.0-alpha.11.1',
-    sha256: '3ea20787e106af94573d3d6c19480aed93a1334b0dd32b6b04e2f780ce82cf4b',
+    version: 'codex-cli 0.174.0-alpha.17',
+    sha256: 'c0fc1890b1675edf8ec32491d8dedda41e6c03f23f3566a57a970203ff6abf06',
     flags: ['disable', 'sandbox', 'ephemeral', 'ignore-user-config', 'output-schema', 'json'],
   },
   claude: {
