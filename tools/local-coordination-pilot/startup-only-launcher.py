@@ -54,6 +54,11 @@ CODEX_CONFIG = ['-c', 'forced_login_method="chatgpt"', '-c', 'cli_auth_credentia
                 '-c', 'model_provider="openai"', '-c', 'mcp_servers={}', '-c', 'web_search="disabled"']
 CLAUDE_FLAGS = ['--safe-mode', '--restricted', '--tools', '', '--strict-mcp-config',
                 '--no-chrome', '--no-session-persistence', '--permission-prompts', 'none']
+CLAUDE_STREAM_ARGS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+                      *CLAUDE_FLAGS]
+CLAUDE_FIXTURE_SERVER = 'dosai-empty-policy-probe'
+MCP_STARTUP_METHODS = ('initialize', 'notifications/initialized', 'tools/list')
+UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 CODEX_INIT = {'id': 1, 'method': 'initialize',
               'params': {'clientInfo': {'name': 'dosai-startup-only', 'version': '1'}}}
 CLAUDE_INIT = {'type': 'control_request', 'request_id': 'dosai-startup-only',
@@ -326,8 +331,7 @@ def claude_auth(binary, home):
 
 def claude_startup(binary, home):
     mode = claude_auth(binary, home)
-    args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', *CLAUDE_FLAGS]
-    with scoped_process(binary, 'claude', home, args) as child:
+    with scoped_process(binary, 'claude', home, CLAUDE_STREAM_ARGS) as child:
         send(child, CLAUDE_INIT)
         with closing(read_messages(child, lines=True)) as replies:
             for reply in replies:
@@ -341,6 +345,111 @@ def claude_startup(binary, home):
                     return mode
                 break
     raise Hold('Claude Code startup control handshake was rejected.')
+
+
+def claude_ui_notice(frame):
+    return (isinstance(frame, dict) and frame.keys() == {'type', 'subtype', 'event', 'uuid', 'session_id'} and
+            frame['type'] == 'system' and frame['subtype'] == 'ui_invalidate' and frame['event'] == 'ui.render' and
+            all(isinstance(frame[key], str) and UUID.fullmatch(frame[key]) for key in ('uuid', 'session_id')))
+
+
+def claude_control_reply(frame, request):
+    envelope = frame.get('response') if isinstance(frame, dict) and frame.get('type') == 'control_response' else None
+    if (not isinstance(envelope, dict) or envelope.get('subtype') != 'success' or
+            envelope.get('request_id') != request['request_id'] or not isinstance(envelope.get('response'), dict)):
+        raise Hold('Unexpected Claude startup control frame.')
+    return envelope['response']
+
+
+def answer_claude_mcp(child, frame, step, seen):
+    request, token = frame.get('request'), frame.get('request_id')
+    if (not isinstance(request, dict) or request.get('subtype') != 'mcp_message' or
+            request.get('server_name') != CLAUDE_FIXTURE_SERVER or
+            not isinstance(token, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', token) or token in seen):
+        raise Hold('Unexpected Claude MCP control request.')
+    rpc = request.get('message')
+    if (step == len(MCP_STARTUP_METHODS) or not isinstance(rpc, dict) or rpc.get('jsonrpc') != '2.0' or
+            rpc.get('method') != MCP_STARTUP_METHODS[step]):
+        raise Hold('Unexpected Claude MCP startup method.')
+    method = MCP_STARTUP_METHODS[step]
+    rpc_id = rpc.get('id')
+    if method == 'notifications/initialized':
+        if 'id' in rpc:
+            raise Hold('Unexpected ID on Claude MCP notification.')
+        reply = {'jsonrpc': '2.0', 'result': {}}
+    else:
+        if not ((type(rpc_id) is int and abs(rpc_id) <= 2**53 - 1) or
+                (isinstance(rpc_id, str) and 0 < len(rpc_id) <= 64)):
+            raise Hold('Invalid Claude MCP request ID.')
+        result = ({'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}},
+                   'serverInfo': {'name': CLAUDE_FIXTURE_SERVER, 'version': '0.1.0'}}
+                  if method == 'initialize' else {'tools': []})
+        reply = {'jsonrpc': '2.0', 'id': rpc_id, 'result': result}
+    send(child, {'type': 'control_response', 'response': {'subtype': 'success', 'request_id': token,
+                                                          'response': {'mcp_response': reply}}})
+    seen.add(token)
+
+
+def verify_claude_mcp_catalog(child, replies):
+    for attempt in range(4):
+        if attempt:
+            # The client can answer status before publishing completed discovery.
+            time.sleep(0.075)
+        request = {'type': 'control_request', 'request_id': f'dosai-probe-mcp-status-{attempt + 1}',
+                   'request': {'subtype': 'mcp_status'}}
+        send(child, request)
+        servers = claude_control_reply(next(replies, None), request).get('mcpServers')
+        if servers == []:
+            continue
+        if (not isinstance(servers, list) or len(servers) != 1 or not isinstance(servers[0], dict) or
+                servers[0].get('name') != CLAUDE_FIXTURE_SERVER or servers[0].get('tools', []) != []):
+            break
+        if servers[0].get('status') == 'connected':
+            return
+        if servers[0].get('status') != 'pending':
+            break
+    raise Hold('Claude did not confirm the single empty MCP server.')
+
+
+def claude_mcp_startup(binary, home):
+    config = {'mcpServers': {CLAUDE_FIXTURE_SERVER: {'type': 'sdk', 'name': CLAUDE_FIXTURE_SERVER}}}
+    args = [*CLAUDE_STREAM_ARGS, '--mcp-config', json.dumps(config)]
+    with scoped_process(binary, 'claude', home, args, own_session=True) as child:
+        if os.getpgid(child.pid) != child.pid:
+            raise Hold('The Claude startup process does not own a distinct process group.')
+        step = 0
+        seen = set()
+        init_ready = notice_seen = False
+        deadline = time.monotonic() + STARTUP_SECONDS
+        with closing(read_messages(child, lines=True, deadline=lambda: deadline)) as replies:
+            send(child, CLAUDE_INIT)
+            for frame in replies:
+                if worker_path(child) != str(binary):
+                    raise Hold('The Claude startup process did not match the pinned executable.')
+                if not init_ready and not notice_seen and claude_ui_notice(frame):
+                    # Only this display notification from the pinned binary carries no control work.
+                    notice_seen = True
+                elif isinstance(frame, dict) and frame.get('type') == 'control_request':
+                    answer_claude_mcp(child, frame, step, seen)
+                    step += 1
+                elif not init_ready:
+                    if claude_control_reply(frame, CLAUDE_INIT).get('pid') != child.pid:
+                        raise Hold('Claude initialization did not match the owned process.')
+                    init_ready = True
+                else:
+                    raise Hold('Unexpected Claude output before MCP status readback.')
+                if init_ready and step == len(MCP_STARTUP_METHODS):
+                    break
+            else:
+                raise Hold('Claude did not finish empty MCP catalog discovery.')
+
+            verify_claude_mcp_catalog(child, replies)
+            terminate_ready(child, binary)
+            deadline = time.monotonic() + 3
+            for _ in replies:
+                raise Hold('Unexpected Claude output during startup shutdown.')
+        wait_for_cancellation(child, (128 + signal.SIGTERM, -signal.SIGTERM))
+        require_group_absent(child.pid)
 
 
 CANARY = """
@@ -418,6 +527,37 @@ fs.unlinkSync(marker);
         require_group_absent(child.pid)
 
 
+def verify_claude_mcp_startup(binary, node):
+    with tempfile.TemporaryDirectory(prefix='dosai-claude-mcp-startup-', dir=PILOT) as folder:
+        root = Path(folder)
+        private_directory(root)
+        prepare(root)
+        worker = stage_pinned_executable(binary, root, PINS[1])
+        canary = stage_pinned_executable(node, root, PINS[2])
+        if subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(worker)],
+                          env={'PATH': '/usr/bin:/bin'}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode != 0:
+            raise Hold('The Claude Code executable signature was rejected.')
+        sibling = root / 'outside'
+        sibling.write_text('synthetic')
+        home = root / 'claude'
+        with scoped_process(canary, 'claude', home, ['-e', CANARY, '1', str(sibling)], own_session=True) as child:
+            if child.wait(timeout=5) != 0:
+                raise Hold('The Claude Code startup fence did not deny every canary.')
+            require_group_absent(child.pid)
+        if any((home / 'config').iterdir()) or claude_auth(worker, home) != 'SIGNED_OUT':
+            raise Hold('The Claude Code startup check requires an empty signed-out profile.')
+        claude_mcp_startup(worker, home)
+        if os.path.lexists(home / 'config/.credentials.json'):
+            raise Hold('The Claude Code startup check unexpectedly created a credential file.')
+    print(json.dumps({'status': 'PASS', 'scope': 'SIGNED_OUT_EMPTY_MCP_STARTUP',
+                      'executable_sha256': PINS[1][2], 'signature_verified': True,
+                      'fence_canaries_denied': True, 'empty_mcp_catalog_connected': True,
+                      'process_group_absent': True, 'temporary_profile_removed': True,
+                      'inference_requests': 0, 'live_launch_permitted': False}))
+    return 0
+
+
 def require_group_absent(group):
     try:
         os.killpg(group, 0)
@@ -426,25 +566,40 @@ def require_group_absent(group):
     raise Hold('The startup session still has a process group.')
 
 
-def app_server_startup(binary, home, *, strict_config=False):
+def app_server_startup(binary, home, *, strict_config=False, profile=app_server_profile):
     if any((home / 'config').iterdir()):
         raise Hold('The startup proof requires empty app-server configuration.')
-    request = {'id': 1, 'method': 'initialize',
-               'params': {'clientInfo': {'name': 'dosai-private-beta', 'version': '0.1.0'}}}
+    params = {'clientInfo': {'name': 'dosai-private-beta', 'version': '0.1.0'}}
+    if strict_config:
+        params['capabilities'] = {'experimentalApi': True}
     args = ['--strict-config', *APP_SERVER_ARGS] if strict_config else APP_SERVER_ARGS
     with scoped_process(binary, 'codex', home, args,
-                        profile=app_server_profile, own_session=True) as child:
+                        profile=profile, own_session=True) as child:
         if os.getpgid(child.pid) != child.pid:
             raise Hold('The startup process does not own a distinct process group.')
-        with closing(read_messages(child, lines=True)) as replies:
-            send(child, request)
-            reply = next(replies, None)
-            if (not isinstance(reply, dict) or type(reply.get('id')) is not int or reply['id'] != 1 or
-                    'error' in reply or 'method' in reply or not isinstance(reply.get('result'), dict) or
-                    not isinstance(reply['result'].get('userAgent'), str) or not reply['result']['userAgent']):
+        deadline = time.monotonic() + STARTUP_SECONDS
+        with closing(read_messages(child, lines=True, deadline=lambda: deadline)) as replies:
+            send(child, {'id': 1, 'method': 'initialize', 'params': params})
+            result = policy_probe_reply(replies, 1)
+            if not isinstance(result.get('userAgent'), str) or not result['userAgent']:
                 raise Hold('App Server initialization was rejected.')
             send(child, {'method': 'initialized'})
-        cancel_ready(child, binary, (0, -signal.SIGTERM))
+            if strict_config:
+                send(child, {'id': 2, 'method': 'configRequirements/read'})
+                requirements = policy_probe_reply(replies, 2, allow_disabled_remote_notice=True)
+                speed_modes = requirements.get('supportsIndependentSpeedModes')
+                if ('requirements' not in requirements or requirements['requirements'] is not None or
+                        requirements.keys() - {'requirements', 'supportsIndependentSpeedModes'} or
+                        (speed_modes is not None and type(speed_modes) is not bool)):
+                    raise Hold('The App Server did not report empty managed requirements.')
+                terminate_ready(child, binary)
+                deadline = time.monotonic() + 3
+                for _ in replies:
+                    raise Hold('Unexpected App Server output during strict startup shutdown.')
+        if strict_config:
+            wait_for_cancellation(child, (0, -signal.SIGTERM))
+        else:
+            cancel_ready(child, binary, (0, -signal.SIGTERM))
         require_group_absent(child.pid)
 
 
@@ -464,14 +619,20 @@ def staged_app_server(binary, node, profile):
 
 
 def verify_app_server_startup(binary, node, *, strict_config=False):
-    with staged_app_server(binary, node, app_server_profile) as (app_server, home):
-        app_server_startup(app_server, home, strict_config=strict_config)
+    profile = app_server_policy_probe_profile if strict_config else app_server_profile
+    if strict_config:
+        require_no_managed_codex_policy()
+    with staged_app_server(binary, node, profile) as (app_server, home):
+        app_server_startup(app_server, home, strict_config=strict_config, profile=profile)
+    if strict_config:
+        require_no_managed_codex_policy()
     print(json.dumps({
         'status': 'PASS', 'scope': 'STRICT_STARTUP_ONLY' if strict_config else 'STARTUP_ONLY',
         'executable_sha256': APP_SERVER_PIN[2],
         'signature_verified': True, 'fence_canaries_denied': True,
         'stdio_initialized': True, 'direct_child_reaped': True, 'process_group_absent': True,
         'credential_file_absent': True, 'temporary_profile_removed': True,
+        **({'requirements_absent': True} if strict_config else {}),
         'inference_requests': 0, 'live_launch_permitted': False,
     }))
     return 0
@@ -625,9 +786,11 @@ def main(args):
         return verify_app_server_startup(*args[1:], strict_config=True)
     if len(args) == 3 and args[0] == '--app-server-policy-baseline':
         return verify_app_server_policy_baseline(*args[1:])
+    if len(args) == 3 and args[0] == '--claude-mcp-startup':
+        return verify_claude_mcp_startup(*args[1:])
     raise Hold('Use --prepare, --rehearse CODEX CLAUDE NODE, --check PROFILE CODEX CLAUDE NODE, '
                '--app-server-startup APP_SERVER NODE, --app-server-strict-startup APP_SERVER NODE, '
-               'or --app-server-policy-baseline APP_SERVER NODE.')
+               '--app-server-policy-baseline APP_SERVER NODE, or --claude-mcp-startup CLAUDE NODE.')
 
 
 if __name__ == '__main__':

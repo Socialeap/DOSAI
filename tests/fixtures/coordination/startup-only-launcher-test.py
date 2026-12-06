@@ -19,6 +19,17 @@ launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
 
+def claude_reply(request_id, **detail):
+    return {'type': 'control_response', 'response': {'subtype': 'success', 'request_id': request_id,
+                                                      'response': detail}}
+
+
+def claude_mcp_frame(method, token, **fields):
+    return {'type': 'control_request', 'request_id': token,
+            'request': {'subtype': 'mcp_message', 'server_name': launcher.CLAUDE_FIXTURE_SERVER,
+                        'message': {'jsonrpc': '2.0', 'method': method, **fields}}}
+
+
 class StartupLauncherTest(unittest.TestCase):
     def test_codex_uses_native_status_without_an_app_server_account_request(self):
         child = object()
@@ -81,6 +92,72 @@ class StartupLauncherTest(unittest.TestCase):
                 launcher.claude_startup('/pinned/claude', Path('/isolated'))
         cancel.assert_not_called()
 
+    @contextlib.contextmanager
+    def claude_mcp_fixture(self, frames):
+        binary = Path('/fixture/claude')
+        child = Mock(pid=42)
+        trace = Mock()
+        with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
+                patch.object(launcher.os, 'getpgid', return_value=42), \
+                patch.object(launcher, 'worker_path', return_value=str(binary)), \
+                patch.object(launcher, 'read_messages', return_value=(frame for frame in frames)), \
+                patch.object(launcher, 'send', trace.send), \
+                patch.object(launcher, 'terminate_ready', trace.terminate), \
+                patch.object(launcher, 'wait_for_cancellation', trace.reap), \
+                patch.object(launcher, 'require_group_absent', trace.absent), \
+                patch.object(launcher.time, 'sleep'):
+            yield lambda: launcher.claude_mcp_startup(binary, Path('/fixture/home')), trace, spawn
+
+    def test_claude_empty_catalog_waits_for_discovery_and_reaps_the_worker(self):
+        notice = {'type': 'system', 'subtype': 'ui_invalidate', 'event': 'ui.render',
+                  'uuid': 'aaaaaaaa-0000-0000-0000-000000000000', 'session_id': 'bbbbbbbb-0000-0000-0000-000000000000'}
+        frames = [claude_mcp_frame('initialize', 'server-1', id=1), notice,
+                  claude_reply('dosai-startup-only', pid=42),
+                  claude_mcp_frame('notifications/initialized', 'server-2'),
+                  claude_mcp_frame('tools/list', 'server-3', id=2),
+                  claude_reply('dosai-probe-mcp-status-1', mcpServers=[]),
+                  claude_reply('dosai-probe-mcp-status-2', mcpServers=[
+                      {'name': launcher.CLAUDE_FIXTURE_SERVER, 'status': 'connected', 'tools': []}])]
+        with self.claude_mcp_fixture(frames) as (run, trace, spawn):
+            run()
+        sent = [item.args[1] for item in trace.send.call_args_list]
+        self.assertEqual([row['request']['subtype'] for row in sent if row['type'] == 'control_request'],
+                         ['initialize', 'mcp_status', 'mcp_status'])
+        self.assertEqual(sent[3]['response']['response']['mcp_response']['result'], {'tools': []})
+        self.assertTrue(set(launcher.CLAUDE_FLAGS).issubset(spawn.call_args.args[3]))
+        self.assertTrue(spawn.call_args.kwargs['own_session'])
+        trace.absent.assert_called_once_with(42)
+
+    def test_claude_rejects_malformed_or_duplicate_notices_and_unexpected_requests(self):
+        notice = {'type': 'system', 'subtype': 'ui_invalidate', 'event': 'ui.render',
+                  'uuid': 'aaaaaaaa-0000-0000-0000-000000000000', 'session_id': 'bbbbbbbb-0000-0000-0000-000000000000'}
+        for frames in ([dict(notice, event='ui.press')], [dict(notice, instances=[])], [notice, notice],
+                       [claude_reply('dosai-startup-only', pid=43)],
+                       [claude_mcp_frame('tools/call', 'server-1', id=1)],
+                       [claude_mcp_frame('initialize', 'server-1', id=1),
+                        claude_mcp_frame('notifications/initialized', 'server-1')]):
+            with self.subTest(frames=frames), self.claude_mcp_fixture(frames) as (run, trace, _):
+                with self.assertRaises(launcher.Hold):
+                    run()
+                self.assertFalse(any(call.args[1].get('request', {}).get('subtype') == 'mcp_status'
+                                     for call in trace.send.call_args_list))
+                trace.terminate.assert_not_called()
+
+    def test_claude_status_cannot_supply_authority_or_mask_late_output(self):
+        ready = [claude_reply('dosai-startup-only', pid=42), claude_mcp_frame('initialize', 'server-1', id=1),
+                 claude_mcp_frame('notifications/initialized', 'server-2'),
+                 claude_mcp_frame('tools/list', 'server-3', id=2)]
+        connected = {'name': launcher.CLAUDE_FIXTURE_SERVER, 'status': 'connected', 'tools': []}
+        for tail in ([claude_reply('dosai-probe-mcp-status-1', mcpServers=[dict(connected, name='other')])],
+                     [claude_reply('dosai-probe-mcp-status-1', mcpServers=[dict(connected, tools=[{}])])],
+                     [claude_reply(f'dosai-probe-mcp-status-{n}', mcpServers=[]) for n in range(1, 5)],
+                     [claude_reply('dosai-probe-mcp-status-1', mcpServers=[connected]),
+                      claude_mcp_frame('tools/call', 'late', id=3)]):
+            with self.subTest(tail=tail), self.claude_mcp_fixture(ready + tail) as (run, trace, _):
+                with self.assertRaises(launcher.Hold):
+                    run()
+                trace.absent.assert_not_called()
+
     def test_signed_out_cannot_pass_the_signed_in_gate(self):
         receipt = io.StringIO()
         with patch.object(launcher, 'validate_profile'), patch.object(launcher, 'validate_credential_metadata'), \
@@ -131,13 +208,40 @@ class StartupLauncherTest(unittest.TestCase):
                     patch.object(launcher.os, 'getpgid', return_value=42), \
                     patch.object(launcher, 'send') as send, patch.object(launcher, 'cancel_ready') as cancel, \
                     patch.object(launcher, 'require_group_absent') as absent:
-                launcher.app_server_startup(Path('/fixture/app-server'), home, strict_config=True)
+                launcher.app_server_startup(Path('/fixture/app-server'), home)
         self.assertEqual([call.args[1]['method'] for call in send.call_args_list], ['initialize', 'initialized'])
-        self.assertEqual(spawn.call_args.args[3], ['--strict-config', *launcher.APP_SERVER_ARGS])
+        self.assertEqual(spawn.call_args.args[3], launcher.APP_SERVER_ARGS)
         self.assertIs(spawn.call_args.kwargs['profile'], launcher.app_server_profile)
         self.assertIs(spawn.call_args.kwargs['own_session'], True)
         cancel.assert_called_once_with(child, Path('/fixture/app-server'), (0, -launcher.signal.SIGTERM))
         absent.assert_called_once_with(child.pid)
+
+    def test_strict_startup_reads_requirements_and_rejects_drift_or_trailing_output(self):
+        valid = {'id': 2, 'result': {'requirements': None, 'supportsIndependentSpeedModes': True}}
+        for requirement, late in [(valid, []), (valid, [{'method': 'configWarning'}]),
+                                  ({'id': 2, 'result': {'requirements': {'allowedApprovalPolicies': ['never']}}}, [])]:
+            with self.subTest(requirement=requirement, late=late), tempfile.TemporaryDirectory(dir=launcher.PILOT) as name:
+                home = Path(name)
+                (home / 'config').mkdir()
+                child = Mock(pid=42)
+                frames = [{'id': 1, 'result': {'userAgent': 'fixture'}}, requirement, *late]
+                with patch.object(launcher, 'scoped_process', return_value=contextlib.nullcontext(child)) as spawn, \
+                        patch.object(launcher, 'read_messages', return_value=(row for row in frames)), \
+                        patch.object(launcher.os, 'getpgid', return_value=42), \
+                        patch.object(launcher, 'send') as send, patch.object(launcher, 'terminate_ready'), \
+                        patch.object(launcher, 'wait_for_cancellation'), patch.object(launcher, 'require_group_absent') as absent:
+                    if requirement == valid and not late:
+                        launcher.app_server_startup(Path('/fixture/app-server'), home, strict_config=True,
+                                                    profile=launcher.app_server_policy_probe_profile)
+                        absent.assert_called_once_with(42)
+                    else:
+                        with self.assertRaises(launcher.Hold):
+                            launcher.app_server_startup(Path('/fixture/app-server'), home, strict_config=True,
+                                                        profile=launcher.app_server_policy_probe_profile)
+                        absent.assert_not_called()
+                self.assertEqual([call.args[1]['method'] for call in send.call_args_list],
+                                 ['initialize', 'initialized', 'configRequirements/read'])
+                self.assertEqual(spawn.call_args.args[3], ['--strict-config', *launcher.APP_SERVER_ARGS])
 
     def test_app_server_missing_scope_or_malformed_handshake_cannot_pass(self):
         for group, reply in [
@@ -212,11 +316,15 @@ class StartupLauncherTest(unittest.TestCase):
                     patch.object(launcher.platform, 'machine', return_value='arm64'), \
                     patch.object(launcher, 'stage_pinned_executable', side_effect=stage), \
                     patch.object(launcher, 'verify_app_server_signer'), \
-                    patch.object(launcher, 'verify_app_server_fence'), \
+                    patch.object(launcher, 'verify_app_server_fence') as fence, \
+                    patch.object(launcher, 'require_no_managed_codex_policy') as managed_policy, \
                     patch.object(launcher, 'app_server_startup') as launch, \
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(launcher.main([flag, '/fixture/app-server', '/fixture/node']), 0)
-            self.assertEqual(launch.call_args.kwargs, {'strict_config': strict_config})
+            profile = launcher.app_server_policy_probe_profile if strict_config else launcher.app_server_profile
+            self.assertEqual(launch.call_args.kwargs, {'strict_config': strict_config, 'profile': profile})
+            self.assertIs(fence.call_args.kwargs['profile'], profile)
+            self.assertEqual(managed_policy.call_count, 2 if strict_config else 0)
             receipt = json.loads(output.getvalue())
             self.assertEqual(receipt['scope'], scope)
             self.assertEqual(receipt['inference_requests'], 0)
