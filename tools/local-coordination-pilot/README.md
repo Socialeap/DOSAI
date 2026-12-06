@@ -399,6 +399,11 @@ request, or production integration. Signed-in policy, provider spend, local
 approval, durable packet delivery and the native-builder gates require their
 own evidence. The existing protected transport drafts stay separate.
 
+The [offline signed-in policy proposal](../../docs/proposals/protected-bridge-signed-in-policy-v1.md)
+rehearses the next evidence sequence using synthetic observations. It checks
+credential isolation, effective policy, role binding, and Stop. The rehearsal
+issues no vendor controls and grants no authenticated launch authority.
+
 ## Offline verification
 
 Use Node 24.18.0. The suite opens disposable SQLite projects under the Mac workload gate.
