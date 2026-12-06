@@ -445,6 +445,12 @@ A different binary holds the probe until its digest is reviewed.
 
 The rehearsal requires two `SIGNED_OUT` results with `startup_cancelled` true.
 An unexpected cached account stops its probe before starting the control session.
+Claude Code 2.1.314 enumerates time zones before sending its first control
+frame. Its stream fence allows read access to the single public Apple ICU
+time-zone file, resolved from `/private/var/db/timezone/icutz/icutz44l.dat`.
+The probe holds if the file is missing, outside the expected versioned
+directory, or writable by the local account. The network, subprocess, and
+Keychain denials apply throughout. The startup timeout stays at five seconds.
 The macOS test fence is limited to this startup proof. It grants no native
 builder, P3 capsule, or live subscription worker authority.
 
