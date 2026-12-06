@@ -370,6 +370,35 @@ included-only usage and fresh local approval.
 - Use a dedicated control endpoint that meets [ADR 0006](../../docs/decisions/0006-authenticated-packet-transport.md). The application handler here assumes that its caller has already authenticated and authorized the peer. Native client stdout, an editable MCP command or a shared macOS UID cannot supply that proof. The test harness injects endpoints. It does not open sockets or configure either client.
 - For the exact approved synthetic project, independently verify the trusted launcher, peer process identity, bounded lifetime and revocation, and current provider terms for zero-cost use. The proposed [pilot scope](../../docs/proposals/local-coordination-pilot-v1.md) describes the live acceptance sequence. Treat reported MCP support as feasibility until the actual client sessions prove automatic task pickup, receipt and reconnect.
 
+### Protected signed-out startup binding
+
+On Apple silicon, use the pinned Node 24.18.0 executable and the two pinned
+client paths from the startup checks. The supervisor creates a separate
+private socket for each launcher-owned adapter. The Codex App Server
+adapter uses strict startup with no configured MCP servers. The Claude Code
+adapter uses the signed-out control probe and its empty SDK catalog.
+
+```sh
+"$HOME/.local/bin/codex-heavy" "$node_binary" \
+  tools/local-coordination-pilot/protected-startup-bridge.mjs \
+  "$app_server_binary" "$claude_binary"
+```
+
+Each adapter checks the owned executable and process group while its client
+is still running. It proves readiness on the separate inherited socket with
+a fresh, role-scoped HMAC challenge. The supervisor picks the role, opens a
+zero-tool broker lease, and closes it before acknowledging readiness. The
+adapter then rechecks ownership and stops the client. The receipt requires
+clean channel EOF, process teardown, and zero events in the disposable
+broker project. The vendor processes inherit no broker socket and their
+output supplies no role, authority, or broker messages.
+
+`PROTECTED_SIGNED_OUT_STARTUP` covers only this one-shot enrollment check.
+The test exposes zero DOSAI tools and uses no credential, listener, provider
+request, or production integration. Signed-in policy, provider spend, local
+approval, durable packet delivery and the native-builder gates require their
+own evidence. The existing protected transport drafts stay separate.
+
 ## Offline verification
 
 Use Node 24.18.0. The suite opens disposable SQLite projects under the Mac workload gate.
