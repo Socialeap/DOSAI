@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { openProject } from './project-store.mjs';
 import { projectDemo } from './project-demo.mjs';
 import { createClientStartupCheck } from './client-startup.mjs';
-import { createAntigravityFixtureReview, createManagedReview } from '../local-coordination-pilot/managed-review.mjs';
+import {
+  createAntigravityFixtureReview, createLocalMcpFixtureReview, createManagedReview,
+} from '../local-coordination-pilot/managed-review.mjs';
 
 const channels = {
   view: 'coordination:view', run: 'coordination:run', stop: 'coordination:stop', update: 'coordination:update',
@@ -33,8 +35,9 @@ async function start() {
   const googleAcp = args[0] === '--client-acp-check';
   const clientCheck = googleAcp || args[0] === '--client-check';
   const hydrogen = args[0] === '--hydrogen-review';
-  const managed = clientCheck || hydrogen || args[0] === '--managed-review';
-  const mode = hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
+  const localMcp = args[0] === '--local-mcp-review';
+  const managed = clientCheck || hydrogen || localMcp || args[0] === '--managed-review';
+  const mode = localMcp ? 'local-mcp-review' : hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
   const [root, ...extra] = managed ? args.slice(1) : args;
   if (!root || !isAbsolute(root) || extra.length) throw new Error('One absolute project directory is required.');
   privatePath(root, true);
@@ -91,11 +94,12 @@ async function start() {
   }
   async function confirm(_plan, digest, signal) {
     const reviewer = hydrogen ? 'Antigravity Hydrogen' : 'Claude Code';
+    const exchange = localMcp ? 'Two separate local fixture processes will share the synthetic checklist. ' :
+      `GPT Codex and ${reviewer} stand-ins will exchange a synthetic review in this project. `;
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',
       message: 'Allow one offline review?',
-      detail: `GPT Codex and ${reviewer} stand-ins will exchange a synthetic review in this project. ` +
-        'This runs locally and costs $0.\n\nPlan ' + digest.slice(0, 12),
+      detail: exchange + 'This runs locally and costs $0.\n\nPlan ' + digest.slice(0, 12),
       buttons: ['Cancel', 'Run review'], defaultId: 0, cancelId: 0, signal,
     });
     return decision.response === 1;
@@ -116,7 +120,8 @@ async function start() {
   }) : hydrogen ? createAntigravityFixtureReview(project, publish, {
     confirm,
     sdkFixture: () => Buffer.from('{"finding":"missing_validation"}'),
-  }) : managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
+  }) : localMcp ? createLocalMcpFixtureReview(project, publish, { confirm }) :
+    managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
   if (managed) stopManagedReview = controller.shutdown;
 
   function handle(channel, count, action) {

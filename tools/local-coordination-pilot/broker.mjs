@@ -129,6 +129,7 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
     }
     const catalog = actor === roles.lead ? leadTools : specialistTools;
     const lease = ++generation;
+    let resultRead = false;
     leases.set(actor, lease);
 
     function requireLease() {
@@ -136,11 +137,13 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
       if (leases.get(actor) !== lease) throw new Error('Endpoint revoked.');
     }
 
-    function readScoped() {
+    function readScoped(allowResult = false) {
       requireLease();
       const saved = readProject();
       requireLease();
-      if (saved.phase !== 'running') throw new Error('Pilot project closed.');
+      if (saved.phase !== 'running' && !(allowResult && saved.phase === 'complete')) {
+        throw new Error('Pilot project closed.');
+      }
       return saved;
     }
 
@@ -150,13 +153,17 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
       requireUnchangedScope(saved);
     });
     function call(name, args) {
-      const saved = readScoped();
       if (!catalog.some(entry => entry.name === name)) throw new Error('Tool rejected.');
       if (name === readTool.name) {
         if (!keysAre(args, [])) throw new Error('Read arguments rejected.');
+        // The original fixture lead can read the completed result once within its existing lease.
+        const allowResult = project.mode === 'local-mcp-review' && actor === roles.lead && !resultRead;
+        const saved = readScoped(allowResult);
+        if (saved.phase === 'complete') resultRead = true;
         return projectView(saved);
       }
 
+      readScoped();
       const type = operations[name];
       const needsNote = type !== 'assignment';
       if (!keysAre(args, needsNote ? ['expectedRevision', 'note'] : ['expectedRevision']) ||

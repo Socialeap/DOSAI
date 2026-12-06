@@ -4,11 +4,16 @@ import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
 import { createIncludedCodexFixture } from './included-codex-launcher.mjs';
+import { runLocalMcpFixtureReview } from './local-mcp-fixture-runner.mjs';
 
-// Keep the Codex/Claude fixture separate from the Hydrogen review.
 export function createManagedReview(project, publish, { confirm, execute = runManagedFixtureTurn }) {
-  if (project.mode === 'antigravity-review') throw new Error('The Antigravity database requires its own fixture.');
+  if (project.mode !== 'managed-review') throw new Error('Each review database requires its own fixture.');
   return createReview(project, publish, { confirm, execute, roles: pilotRoles() });
+}
+
+export function createLocalMcpFixtureReview(project, publish, { confirm }) {
+  if (project.mode !== 'local-mcp-review') throw new Error('A dedicated local MCP review database is required.');
+  return createReview(project, publish, { confirm, coordinate: runLocalMcpFixtureReview, roles: pilotRoles() });
 }
 
 export function createAntigravityFixtureReview(project, publish, { confirm, sdkFixture, codexFixture }) {
@@ -23,10 +28,12 @@ export function createAntigravityFixtureReview(project, publish, { confirm, sdkF
   });
 }
 
-function createReview(project, publish, { confirm, execute, roles, reviewerModel, includedLead }) {
+function createReview(project, publish, { confirm, execute, roles, reviewerModel, includedLead, coordinate }) {
   const fixturePlan = Object.freeze({
-    version: 1, mode: 'offline-fixture', study: reviewStudy, fixture: reviewFixture,
-    lead: roles.lead, reviewer: roles.review, turns: 3, externalCostLimitCents: 0,
+    version: 1, mode: coordinate ? 'offline-local-mcp-fixture' : 'offline-fixture',
+    study: reviewStudy, fixture: reviewFixture, lead: roles.lead, reviewer: roles.review,
+    ...(coordinate ? { transport: 'private-process-ipc', updates: 3 } : { turns: 3 }),
+    externalCostLimitCents: 0,
     ...(reviewerModel ? { reviewerModel } : {}),
   });
   const tasks = Object.keys(project.snapshot().tasks);
@@ -77,6 +84,16 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       started = true;
       const broker = createPilotBroker(project, { lifetimeMs: 12_000, reviewer: roles.review });
       current.broker = broker;
+      if (coordinate) {
+        notice = undefined;
+        publish(view());
+        await coordinate(broker, roles, { signal, publish: () => publish(view()) });
+        const saved = project.snapshot();
+        if (saved.phase !== 'complete' || saved.events.length !== fixturePlan.updates) {
+          throw new Error('Local coordination fixture did not complete its review.');
+        }
+        return;
+      }
       const lead = broker.bind(roles.lead);
       const specialist = broker.bind(roles.review);
 

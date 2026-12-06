@@ -39,6 +39,13 @@ from the agent's actual executor environment; being on the same Mac is not
 connectivity evidence. Record observed latency and reliability only from
 reproducible measurements.
 
+For executors on the Mac, DOSAI hosts the shared checklist and routes scoped
+assignments, progress, and results locally. The Mac coordination check can
+run without a CI executor or Linux guest. Building and qualifying Linux guest
+artifacts follows the independent native-builder requirements in
+[ADR 0018](../decisions/0018-native-linux-independent-builders.md). Live app
+connections still require qualification of the exact adapter and executor.
+
 This requirement adds no current MCP listener, gateway, key, cloud service,
 provider integration, capability acceptance, or runtime authority. Preserve the
 P4/P5 and P8/P9 prerequisites governing P10 integrations. A concrete adapter
