@@ -519,6 +519,10 @@ profile path and sanitized receipt, never login links, codes, or file contents.
 
 A signed-in pass requires `CHATGPT`, `CLAUDE_SUBSCRIPTION`, successful
 cancellation, zero inference requests, and `live_launch_permitted` false.
-This check establishes local startup authentication mode only. The exact
-signed-in runtime tool surface, provider egress, spend, and explicit local
-approval still gate a live review.
+The launcher requires both owner-only files before starting either client.
+It rechecks file metadata before each client starts and after cancellation.
+A missing, replaced, or modified file holds the check. File origin needs
+separate evidence from the stock vendor sign-in flow. The
+`CACHED_AUTH_STARTUP_ONLY` receipt covers local startup authentication mode.
+The exact signed-in runtime tool surface, provider egress, spend, and explicit
+local approval still gate a live review.
