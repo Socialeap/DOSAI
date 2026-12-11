@@ -33,9 +33,11 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   if (typeof mode !== 'string' || !Object.hasOwn(applicationIds, mode)) throw new Error('Unknown coordination mode.');
   if (mode !== 'role-review' && roleConfig !== undefined) throw new Error('Unexpected role review configuration.');
   const roleReview = mode === 'role-review' ? parseRoleReviewConfig(roleConfig) : undefined;
+  const paired = Boolean(roleReview?.roles.test);
   // Each reviewed fixture uses its own database identity.
-  const applicationId = applicationIds[mode];
-  const taskIds = mode === 'demo' ? Object.keys(tasks) : ['review'];
+  const applicationId = paired ? 0x44535235 : applicationIds[mode];
+  const taskIds = mode === 'demo' || paired ? Object.keys(tasks) : ['review'];
+  const receiptKey = paired ? 'task' : 'singleton';
   const scopeColumn = roleReview ? 'configuration_digest' : 'tester';
   const defaultTeam = roleReview?.roles ?? defaultRoles;
   const db = new DatabaseSync(path);
@@ -69,16 +71,20 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           note TEXT NOT NULL CHECK(length(note) BETWEEN 1 AND 160)
         ) STRICT;
         PRAGMA application_id=${applicationId};`);
-      if (roleReview) db.exec(`CREATE TABLE context_read_receipt (
-          singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+      if (roleReview) {
+        const keyDefinition = paired ? "task TEXT PRIMARY KEY CHECK(task IN ('review', 'test'))" :
+          'singleton INTEGER PRIMARY KEY CHECK(singleton = 1)';
+        db.exec(`CREATE TABLE context_read_receipt (
+          ${keyDefinition},
           reviewer TEXT NOT NULL, document_id TEXT NOT NULL, section TEXT NOT NULL,
           source_sha256 TEXT NOT NULL, catalog_sha256 TEXT NOT NULL
         ) STRICT;
-        PRAGMA user_version=1;`);
+        PRAGMA user_version=${paired ? 2 : 1};`);
+      }
     });
     if (roleReview) {
       receiptVersion = db.prepare('PRAGMA user_version').get().user_version;
-      if (receiptVersion !== 0 && receiptVersion !== 1) throw new Error('Unknown role review schema.');
+      if (!(paired ? [2] : [0, 1]).includes(receiptVersion)) throw new Error('Unknown role review schema.');
       snapshot();
     }
   } catch (error) {
@@ -100,8 +106,9 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   function rolesAllowed(roles) {
     if (roleReview) {
-      return roles !== null && typeof roles === 'object' && Object.keys(roles).length === 2 &&
-        roles.lead === defaultTeam.lead && roles.review === defaultTeam.review;
+      const expected = Object.keys(defaultTeam);
+      return roles !== null && typeof roles === 'object' && Object.keys(roles).length === expected.length &&
+        expected.every(role => Object.hasOwn(roles, role) && roles[role] === defaultTeam[role]);
     }
     return isRoleMap(roles) &&
       (mode !== 'antigravity-review' || (roles.lead === 'codex' && roles.review === 'carbon')) &&
@@ -111,7 +118,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   function read() {
     const team = db.prepare(`SELECT lead, reviewer, ${scopeColumn}, stopped FROM team WHERE id = 1`).get();
     const roles = team ? {
-      lead: team.lead, review: team.reviewer, ...(roleReview ? {} : { test: team.tester }),
+      lead: team.lead, review: team.reviewer, ...(!roleReview || paired ? { test: paired ? defaultTeam.test : team.tester } : {}),
     } : defaultTeam;
     if (team && roleReview && team.configuration_digest !== roleReview.configurationDigest) {
       throw new Error('Saved role review scope changed.');
@@ -138,22 +145,30 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     const phase = !team ? 'idle' : complete ? 'complete' : team.stopped ? 'stopped' : 'running';
     return {
       phase, roles, tasks: board, events, revision: events.length + (team?.stopped ?? 0),
-      ...(roleReview ? { contextReceipts: readContextReceipts(events, roles.review) } : {}),
+      ...(roleReview ? { contextReceipts: readContextReceipts(events, roles) } : {}),
     };
   }
 
-  function readContextReceipts(events, reviewer) {
+  function readContextReceipts(events, roles) {
     if (receiptVersion === 0) return null;
-    const rows = db.prepare(`SELECT singleton, reviewer, document_id AS id, section,
-        source_sha256 AS sourceSha256, catalog_sha256 AS catalogSha256 FROM context_read_receipt LIMIT 2`).all();
-    if (rows.length === 0) return [];
-    const [{ singleton, ...receipt }] = rows;
-    const assignment = events[0];
-    if (rows.length !== 1 || singleton !== 1 || receipt.reviewer !== reviewer ||
-        assignment?.type !== 'assignment' || assignment.to !== reviewer || !validContext(receipt)) {
-      throw new Error('Invalid saved context receipt.');
+    const rows = db.prepare(`SELECT ${receiptKey} AS slot, reviewer, document_id AS id, section,
+        source_sha256 AS sourceSha256, catalog_sha256 AS catalogSha256 FROM context_read_receipt LIMIT ?`)
+      .all(taskIds.length + 1);
+    if (rows.length > taskIds.length || new Set(rows.map(row => row.slot)).size !== rows.length) {
+      throw new Error('Invalid saved context receipts.');
     }
-    return [{ version: 1, ...receipt, assignmentSequence: assignment.sequence }];
+    return rows.map(({ slot, ...receipt }) => {
+      const task = paired ? slot : 'review';
+      const assignment = events.find(event => event.type === 'assignment' && event.task === task);
+      if ((!paired && slot !== 1) || !taskIds.includes(task) || !assignment ||
+          receipt.reviewer !== roles[task] || receipt.reviewer !== assignment.to || !validContext(receipt)) {
+        throw new Error('Invalid saved context receipt.');
+      }
+      return {
+        version: receiptVersion, ...receipt, assignmentSequence: assignment.sequence,
+        ...(paired ? { task } : {}),
+      };
+    }).sort((a, b) => a.assignmentSequence - b.assignmentSequence);
   }
 
   function snapshot() {
@@ -187,7 +202,8 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         const previous = current.tasks[task];
         if (current.phase !== 'running' || actor !== assigned ||
             previous.revision !== expectedRevision || !priorStates[type].includes(previous.status) ||
-            current.events.length >= maxEvents) {
+            current.events.length >= maxEvents ||
+            (paired && type !== 'assignment' && !current.contextReceipts.some(receipt => receipt.task === task))) {
           throw new Error('Task update rejected.');
         }
         assertAdmitted(current);
@@ -195,17 +211,17 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         return read();
       });
     }
-    function recordContextRead({ id, section, sourceSha256, catalogSha256 }) {
+    function recordContextRead({ task = 'review', id, section, sourceSha256, catalogSha256 }) {
       const context = { id, section, sourceSha256, catalogSha256 };
-      if (receiptVersion !== 1 || !validContext(context)) throw new Error('Context receipt rejected.');
+      if (!receiptVersion || !taskIds.includes(task) || !validContext(context)) throw new Error('Context receipt rejected.');
       transaction('BEGIN IMMEDIATE', () => {
         const current = read();
-        if (current.phase !== 'running' || actor !== current.roles.review ||
-            !['assigned', 'reviewing'].includes(current.tasks.review.status)) {
+        if (current.phase !== 'running' || actor !== current.roles[task] ||
+            !['assigned', 'reviewing'].includes(current.tasks[task].status)) {
           throw new Error('Context receipt rejected.');
         }
         assertAdmitted(current);
-        const [existing] = current.contextReceipts;
+        const existing = current.contextReceipts.find(receipt => (receipt.task ?? 'review') === task);
         if (existing) {
           if (Object.keys(context).some(key => context[key] !== existing[key])) {
             throw new Error('Context receipt scope changed.');
@@ -213,8 +229,8 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           return;
         }
         db.prepare(`INSERT INTO context_read_receipt
-          (singleton, reviewer, document_id, section, source_sha256, catalog_sha256) VALUES (1, ?, ?, ?, ?, ?)`)
-          .run(actor, id, section, sourceSha256, catalogSha256);
+          (${receiptKey}, reviewer, document_id, section, source_sha256, catalog_sha256) VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(paired ? task : 1, actor, id, section, sourceSha256, catalogSha256);
       });
     }
     return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}) });

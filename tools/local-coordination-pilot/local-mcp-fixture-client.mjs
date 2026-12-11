@@ -24,9 +24,9 @@ async function invoke(name, args = {}) {
   return JSON.parse(result.content[0].text);
 }
 
-async function waitFor(status) {
+async function waitFor(status, args = {}) {
   for (let attempt = 0; attempt < 32; attempt++) {
-    const record = await invoke('dosai_read_project');
+    const record = await invoke('dosai_read_project', args);
     if (record.status === status) return record;
     await delay(25);
   }
@@ -39,15 +39,23 @@ try {
   });
   assert.equal(initialized.result.protocolVersion, '2025-06-18');
   process.send('{"jsonrpc":"2.0","method":"notifications/initialized"}');
-  if (process.argv[2] === 'lead') {
-    const before = await invoke('dosai_read_project');
-    await invoke('dosai_assign_review', { expectedRevision: before.revision });
-    assert.equal((await waitFor('complete')).note, 'The fixture needs an empty-input check.');
+  const role = process.argv[2];
+  if (role === 'lead' || role === 'paired-lead') {
+    const assignments = role === 'paired-lead' ? [{ task: 'review' }, { task: 'test' }] : [{}];
+    for (const args of assignments) {
+      const before = await invoke('dosai_read_project', args);
+      await invoke('dosai_assign_review', { ...args, expectedRevision: before.revision });
+    }
+    for (const args of assignments) {
+      const expected = args.task === 'test' ? 'The test suite lacks an empty-input case.' :
+        'The fixture needs an empty-input check.';
+      assert.equal((await waitFor('complete', args)).note, expected);
+    }
   } else {
-    const role = process.argv[2];
-    assert.ok(role === 'specialist' || role === 'scoped-specialist');
+    assert.ok(['specialist', 'scoped-specialist', 'coverage-specialist'].includes(role));
+    const coverage = role === 'coverage-specialist';
     const assigned = await waitFor('assigned');
-    if (role === 'scoped-specialist') {
+    if (role !== 'specialist') {
       const { result } = await request('tools/list');
       const lookup = result.tools.find(tool => tool.name === 'dosai_context_get');
       assert.ok(lookup, 'The assigned reviewer needs a scoped lookup.');
@@ -56,10 +64,12 @@ try {
       assert.equal(context.id, id.const);
       assert.equal(context.section, section.const);
       assert.equal(context.trust, 'UNTRUSTED_DATA');
-      assert.match(context.text, /^## Delivery Rules\n/);
+      assert.match(context.text, coverage ? /^## Phase 0 Boundary / : /^## Delivery Rules\n/);
     }
     const progress = await invoke('dosai_report_review', { expectedRevision: assigned.revision, note: 'checking' });
-    await invoke('dosai_complete_review', { expectedRevision: progress.revision, note: 'missing_validation' });
+    await invoke('dosai_complete_review', {
+      expectedRevision: progress.revision, note: coverage ? 'missing_coverage' : 'missing_validation',
+    });
   }
 } finally {
   process.disconnect();

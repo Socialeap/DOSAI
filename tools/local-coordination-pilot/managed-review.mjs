@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  createPilotBroker, createRoleReviewBroker, pilotRoles, reviewContextScope, reviewFixture, reviewStudy,
+  coverageContextScope, coverageFixture, createPilotBroker, createRoleReviewBroker, pilotRoles,
+  reviewContextScope, reviewFixture, reviewStudy,
 } from './broker.mjs';
 import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
@@ -39,18 +40,25 @@ export function createAntigravityFixtureReview(project, publish, { confirm, sdkF
 
 function createReview(project, publish, { confirm, execute, roles, reviewerModel, includedLead, coordinate }) {
   const roleReview = project.roleReview;
+  const paired = Boolean(roleReview?.roles.test);
+  const taskCount = paired ? 2 : 1;
   const fixturePlan = Object.freeze({
-    version: 1, mode: coordinate ? 'offline-local-mcp-fixture' : 'offline-fixture',
+    version: paired ? 2 : 1, mode: coordinate ? 'offline-local-mcp-fixture' : 'offline-fixture',
     study: reviewStudy, fixture: reviewFixture, lead: roles.lead, reviewer: roles.review,
-    ...(coordinate ? { transport: 'private-process-ipc', updates: 3 } : { turns: 3 }),
+    ...(coordinate ? { transport: 'private-process-ipc', updates: 3 * taskCount } : { turns: 3 }),
     externalCostLimitCents: 0,
     ...(reviewerModel ? { reviewerModel } : {}),
     ...(roleReview ? {
-      configurationDigest: roleReview.configurationDigest, context: reviewContextScope, contextReceiptVersion: 1,
+      configurationDigest: roleReview.configurationDigest, context: reviewContextScope, contextReceiptVersion: paired ? 2 : 1,
+    } : {}),
+    ...(paired ? {
+      coverageReview: Object.freeze({ reviewer: roles.test, fixture: coverageFixture, context: coverageContextScope }),
     } : {}),
   });
   const tasks = Object.keys(project.snapshot().tasks);
-  if (tasks.length !== 1 || tasks[0] !== 'review') throw new Error('A dedicated review database is required.');
+  if (tasks.length !== taskCount || !tasks.includes('review') || (paired && !tasks.includes('test'))) {
+    throw new Error('A dedicated review database is required.');
+  }
 
   let attempt;
   let notice;
@@ -107,7 +115,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
         await coordinate(broker, roles, { signal, publish: () => publish(view()), requireContext: Boolean(roleReview) });
         const saved = project.snapshot();
         if (saved.phase !== 'complete' || saved.events.length !== fixturePlan.updates ||
-            (roleReview && saved.contextReceipts.length !== 1)) {
+            (roleReview && saved.contextReceipts.length !== taskCount)) {
           throw new Error('Local coordination fixture did not complete its review.');
         }
         return;

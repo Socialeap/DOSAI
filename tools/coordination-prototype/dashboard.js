@@ -107,6 +107,7 @@
     savedProject = saved;
     const clientCheck = saved.mode === 'client-check';
     managed = clientCheck || saved.mode === 'managed-review';
+    document.body.dataset.pairedReview = String(managed && Boolean(saved.profileLabels) && Boolean(saved.tasks.test));
     if (managed || saved.phase !== 'idle') roles = saved.roles;
     render({
       phase: saved.phase,
@@ -139,7 +140,8 @@
       }
     } else if (managed) {
       document.body.dataset.reviewMode = 'managed';
-      byId('mode').textContent = saved.profileLabels ? 'Offline role-based review' :
+      byId('mode').textContent = saved.profileLabels
+        ? (saved.tasks.test ? 'Offline two-reviewer session' : 'Offline role-based review') :
         saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = 'Run review';
       run.disabled = saved.active || saved.phase !== 'idle' || saved.contextReceipts === null;

@@ -43,9 +43,10 @@ export function parseRoleReviewConfig(bytes) {
   } catch {
     throw invalid();
   }
-  if (!exactKeys(config, ['version', 'profiles', 'assignments']) || config.version !== 1 ||
-      !Array.isArray(config.profiles) || config.profiles.length < 2 || config.profiles.length > 8 ||
-      !exactKeys(config.assignments, ['lead', 'reviewer'])) throw invalid();
+  if (!exactKeys(config, ['version', 'profiles', 'assignments']) || ![1, 2].includes(config.version) ||
+      !Array.isArray(config.profiles) || config.profiles.length < 2 || config.profiles.length > 8) throw invalid();
+  const assignmentKeys = config.version === 2 ? ['lead', 'reviewer', 'coverageReviewer'] : ['lead', 'reviewer'];
+  if (!exactKeys(config.assignments, assignmentKeys)) throw invalid();
 
   const profiles = new Map();
   for (const profile of config.profiles) {
@@ -56,11 +57,12 @@ export function parseRoleReviewConfig(bytes) {
     }
     profiles.set(profile.id, profile.displayName);
   }
-  const { lead, reviewer } = config.assignments;
-  if (lead === reviewer || !profiles.has(lead) || !profiles.has(reviewer)) throw invalid();
+  const ids = assignmentKeys.map(key => config.assignments[key]);
+  if (new Set(ids).size !== ids.length || ids.some(id => !profiles.has(id))) throw invalid();
+  const [lead, review, test] = ids;
   return Object.freeze({
     configurationDigest: createHash('sha256').update(bytes).digest('hex'),
-    roles: Object.freeze({ lead, review: reviewer }),
-    profileLabels: Object.freeze({ [lead]: profiles.get(lead), [reviewer]: profiles.get(reviewer) }),
+    roles: Object.freeze({ lead, review, ...(test ? { test } : {}) }),
+    profileLabels: Object.freeze(Object.fromEntries(ids.map(id => [id, profiles.get(id)]))),
   });
 }
