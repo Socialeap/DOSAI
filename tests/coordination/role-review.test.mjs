@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { openProject } from '../../tools/coordination-prototype/project-store.mjs';
@@ -74,6 +75,7 @@ test('a config-only reviewer swap keeps the same approval, dashboard flow, and p
       nodes.get('run').trigger('click');
       assert.equal((await run).phase, 'idle');
       assert.deepEqual(project.snapshot().events, []);
+      assert.deepEqual(project.snapshot().contextReceipts, []);
       nodes.get('run').trigger('click');
       const completed = await run;
       assert.equal(completed.phase, 'complete');
@@ -85,8 +87,13 @@ test('a config-only reviewer swap keeps the same approval, dashboard flow, and p
       assert.match(approvals[1].plan.configurationDigest, /^[a-f0-9]{64}$/);
       assert.equal(approvals[1].plan.context.id, 'live-plan');
       assert.equal(approvals[1].plan.context.section, 'delivery-rules');
+      assert.equal(approvals[1].plan.contextReceiptVersion, 1);
       assert.match(approvals[1].plan.context.catalogSha256, /^[a-f0-9]{64}$/);
       assert.match(approvals[1].digest, /^[a-f0-9]{64}$/);
+      assert.deepEqual(completed.contextReceipts.map(({ reviewer, id, section }) => [reviewer, id, section]), [
+        [reviewer, 'live-plan', 'delivery-rules'],
+      ]);
+      assert.match(nodes.get('context-receipts').children[0].textContent, new RegExp(label + '.*live-plan#delivery-rules'));
 
       close();
       const reopened = openProject(path, { mode, roleConfig });
@@ -96,6 +103,7 @@ test('a config-only reviewer swap keeps the same approval, dashboard flow, and p
           ['result', reviewer, 'lead-fixture'],
         ]);
         assert.equal(reopened.snapshot().phase, 'complete');
+        assert.deepEqual(reopened.snapshot().contextReceipts, completed.contextReceipts);
         assert.equal(reopened.snapshot().tasks.review.note, 'The fixture needs an empty-input check.');
         const restored = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, {
           confirm() { assert.fail('A completed review prompted for approval.'); },
@@ -133,6 +141,8 @@ test('Stop from the dashboard after progress preserves progress and suppresses t
     const saved = reopened.snapshot();
     assert.equal(saved.phase, 'stopped');
     assert.deepEqual(saved.events.map(event => event.type), ['assignment', 'progress']);
+    assert.equal(saved.contextReceipts[0].reviewer, 'reviewer-a');
+    assert.equal(saved.contextReceipts[0].section, 'delivery-rules');
     assert.throws(() => brokerModule.createRoleReviewBroker(reopened), /admitted synthetic project/i);
   } finally {
     reopened.close();
@@ -181,6 +191,7 @@ test('only the active assigned reviewer can read the pinned section, and Stop re
   lead.call('dosai_assign_review', { expectedRevision: 0 });
 
   const assigned = project.snapshot();
+  assert.deepEqual(assigned.contextReceipts, []);
   const context = reviewer.call(lookup, allowed);
   const plan = readFileSync(new URL('../../docs/development/live-development-plan.md', import.meta.url), 'utf8');
   assert.equal(context.id, allowed.id);
@@ -190,6 +201,11 @@ test('only the active assigned reviewer can read the pinned section, and Stop re
   assert.equal(context.text, plan.slice(
     plan.indexOf('## Delivery Rules\n'), plan.indexOf('## Beta continuation references\n'),
   ));
+  assert.deepEqual(reviewer.call(lookup, allowed), context);
+  const receipt = {
+    version: 1, reviewer: 'reviewer-b', ...allowed, sourceSha256: context.sha256,
+    catalogSha256: brokerModule.reviewContextScope.catalogSha256, assignmentSequence: 1,
+  };
   for (const args of [
     { ...allowed, section: 'p3' },
     { id: 'security', section: 'phase-zero' },
@@ -201,11 +217,36 @@ test('only the active assigned reviewer can read the pinned section, and Stop re
   ]) {
     assert.throws(() => reviewer.call(lookup, args), /context request rejected/i);
   }
-  assert.deepEqual(project.snapshot(), assigned);
+  assert.deepEqual(project.snapshot(), { ...assigned, contextReceipts: [receipt] });
 
   const stopped = broker.stop();
   assert.throws(() => reviewer.call(lookup, allowed), /closed|revoked/i);
   assert.deepEqual(project.snapshot(), stopped);
+});
+
+test('an older role review remains readable without inventing receipts or changing its schema', t => {
+  const { project, close, path, roleConfig } = fresh(t);
+  project.start(project.snapshot().roles);
+  project.forActor('lead-fixture').update({
+    task: 'review', type: 'assignment', expectedRevision: 0, note: 'Review the synthetic input handling fixture.',
+  });
+  close();
+  const legacy = new DatabaseSync(path);
+  legacy.exec('DROP TABLE context_read_receipt; PRAGMA user_version=0;');
+  legacy.close();
+
+  const reopened = openProject(path, { mode, roleConfig });
+  try {
+    assert.equal(reopened.snapshot().contextReceipts, null);
+    assert.equal(reopened.snapshot().events[0].to, 'reviewer-a');
+    const reviewer = brokerModule.createRoleReviewBroker(reopened).bind('reviewer-a');
+    assert.throws(() => reviewer.call('dosai_context_get', { id: 'live-plan', section: 'delivery-rules' }),
+      /context receipt rejected/i);
+    assert.equal(reopened.stop().phase, 'stopped');
+    assert.equal(reopened.snapshot().contextReceipts, null);
+  } finally {
+    reopened.close();
+  }
 });
 
 test('profile data cannot select execution, assign the same peer twice, or select an unknown reviewer', () => {

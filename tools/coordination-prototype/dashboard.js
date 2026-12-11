@@ -113,6 +113,14 @@
       states: Object.fromEntries(Object.entries(saved.tasks).map(([task, item]) => [task, item.status])),
       events: saved.events,
     });
+    const receipts = byId('context-receipts');
+    receipts.hidden = !saved.contextReceipts?.length;
+    receipts.replaceChildren(...(saved.contextReceipts ?? []).map(receipt => {
+      const item = document.createElement('li');
+      item.textContent = 'Context read for ' + agentLabel(receipt.reviewer) + ' · ' + receipt.id + '#' + receipt.section;
+      item.title = 'Source SHA-256 ' + receipt.sourceSha256 + ' · Catalog SHA-256 ' + receipt.catalogSha256;
+      return item;
+    }));
     for (const node of nodes) node.role.disabled = managed || saved.phase !== 'idle';
     run.disabled = saved.active || ['complete', 'stopped'].includes(saved.phase);
     if (clientCheck) {
@@ -134,7 +142,7 @@
       byId('mode').textContent = saved.profileLabels ? 'Offline role-based review' :
         saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = 'Run review';
-      run.disabled = saved.active || saved.phase !== 'idle';
+      run.disabled = saved.active || saved.phase !== 'idle' || saved.contextReceipts === null;
       stop.disabled = !saved.active && saved.phase !== 'running';
       if (saved.notice) status.textContent = saved.notice;
       else if (saved.phase === 'running' && !saved.active) status.textContent = 'Review interrupted. Stop to close.';

@@ -199,7 +199,10 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
           throw new Error('Context request rejected.');
         }
         const context = readPinnedContextSection(reviewContextScope);
-        readScoped();
+        writer.recordContextRead({
+          id: context.id, section: context.section, sourceSha256: context.sha256,
+          catalogSha256: reviewContextScope.catalogSha256,
+        });
         return { ...context, trust: 'UNTRUSTED_DATA' };
       }
 
