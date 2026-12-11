@@ -106,6 +106,18 @@ or changed source, out-of-scope request, or stopped review withholds the text.
 Review any catalog update alongside the fixture's scope pin in
 [`broker.mjs`](../local-coordination-pilot/broker.mjs).
 
+Expand **Session activity** to see which reviewer requested the section
+successfully. DOSAI commits one local receipt per assignment before returning
+the section. It records the reviewer, section reference, assignment sequence,
+and source and catalog digests. The receipt contains metadata only. It
+survives Stop and relaunch and records the broker read, with delivery to the
+worker outside its assurance. Repeat reads of the same version share one
+receipt.
+
+New role review folders initialize a local receipt table. Earlier projects
+remain available for viewing and Stop with their original schema and activity.
+Use a fresh folder to start a review with receipts.
+
 A saved review holds when reopened with different configuration bytes, so its
 recorded attribution is preserved. The config accepts fixture IDs, display
 names, and the two role assignments. Both workers use the same private local

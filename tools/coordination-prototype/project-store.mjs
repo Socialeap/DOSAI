@@ -8,6 +8,13 @@ const priorStates = {
   assignment: ['pending'], progress: ['assigned', 'reviewing'], result: ['reviewing'],
 };
 const maxEvents = 64;
+const contextId = /^[a-z][a-z0-9-]{0,63}$/;
+const sha256 = /^[0-9a-f]{64}$/;
+
+function validContext({ id, section, sourceSha256, catalogSha256 }) {
+  return [id, section].every(value => typeof value === 'string' && contextId.test(value)) &&
+    [sourceSha256, catalogSha256].every(value => typeof value === 'string' && sha256.test(value));
+}
 
 function taskState(events, id) {
   const latest = events.findLast(event => event.task === id);
@@ -32,6 +39,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   const scopeColumn = roleReview ? 'configuration_digest' : 'tester';
   const defaultTeam = roleReview?.roles ?? defaultRoles;
   const db = new DatabaseSync(path);
+  let receiptVersion;
 
   function identified() {
     const version = db.prepare('PRAGMA application_id').get().application_id;
@@ -61,8 +69,18 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           note TEXT NOT NULL CHECK(length(note) BETWEEN 1 AND 160)
         ) STRICT;
         PRAGMA application_id=${applicationId};`);
+      if (roleReview) db.exec(`CREATE TABLE context_read_receipt (
+          singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+          reviewer TEXT NOT NULL, document_id TEXT NOT NULL, section TEXT NOT NULL,
+          source_sha256 TEXT NOT NULL, catalog_sha256 TEXT NOT NULL
+        ) STRICT;
+        PRAGMA user_version=1;`);
     });
-    if (roleReview) snapshot();
+    if (roleReview) {
+      receiptVersion = db.prepare('PRAGMA user_version').get().user_version;
+      if (receiptVersion !== 0 && receiptVersion !== 1) throw new Error('Unknown role review schema.');
+      snapshot();
+    }
   } catch (error) {
     db.close();
     throw error;
@@ -118,7 +136,24 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     const board = Object.fromEntries(taskIds.map(id => [id, taskState(events, id)]));
     const complete = taskIds.every(id => board[id].status === 'complete');
     const phase = !team ? 'idle' : complete ? 'complete' : team.stopped ? 'stopped' : 'running';
-    return { phase, roles, tasks: board, events, revision: events.length + (team?.stopped ?? 0) };
+    return {
+      phase, roles, tasks: board, events, revision: events.length + (team?.stopped ?? 0),
+      ...(roleReview ? { contextReceipts: readContextReceipts(events, roles.review) } : {}),
+    };
+  }
+
+  function readContextReceipts(events, reviewer) {
+    if (receiptVersion === 0) return null;
+    const rows = db.prepare(`SELECT singleton, reviewer, document_id AS id, section,
+        source_sha256 AS sourceSha256, catalog_sha256 AS catalogSha256 FROM context_read_receipt LIMIT 2`).all();
+    if (rows.length === 0) return [];
+    const [{ singleton, ...receipt }] = rows;
+    const assignment = events[0];
+    if (rows.length !== 1 || singleton !== 1 || receipt.reviewer !== reviewer ||
+        assignment?.type !== 'assignment' || assignment.to !== reviewer || !validContext(receipt)) {
+      throw new Error('Invalid saved context receipt.');
+    }
+    return [{ version: 1, ...receipt, assignmentSequence: assignment.sequence }];
   }
 
   function snapshot() {
@@ -127,6 +162,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   function start(roles) {
     if (!rolesAllowed(roles)) throw new Error('Invalid team.');
+    if (receiptVersion === 0) throw new Error('Start a new role review in a fresh project folder.');
     return transaction('BEGIN IMMEDIATE', () => {
       if (read().phase !== 'idle') throw new Error('Project already has a team.');
       db.prepare(`INSERT INTO team (id, lead, reviewer, ${scopeColumn}) VALUES (1, ?, ?, ?)`)
@@ -159,7 +195,29 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         return read();
       });
     }
-    return Object.freeze({ snapshot, update });
+    function recordContextRead({ id, section, sourceSha256, catalogSha256 }) {
+      const context = { id, section, sourceSha256, catalogSha256 };
+      if (receiptVersion !== 1 || !validContext(context)) throw new Error('Context receipt rejected.');
+      transaction('BEGIN IMMEDIATE', () => {
+        const current = read();
+        if (current.phase !== 'running' || actor !== current.roles.review ||
+            !['assigned', 'reviewing'].includes(current.tasks.review.status)) {
+          throw new Error('Context receipt rejected.');
+        }
+        assertAdmitted(current);
+        const [existing] = current.contextReceipts;
+        if (existing) {
+          if (Object.keys(context).some(key => context[key] !== existing[key])) {
+            throw new Error('Context receipt scope changed.');
+          }
+          return;
+        }
+        db.prepare(`INSERT INTO context_read_receipt
+          (singleton, reviewer, document_id, section, source_sha256, catalog_sha256) VALUES (1, ?, ?, ?, ?, ?)`)
+          .run(actor, id, section, sourceSha256, catalogSha256);
+      });
+    }
+    return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}) });
   }
 
   function stop() {

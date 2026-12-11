@@ -90,7 +90,9 @@ async function start() {
 
   let lastPublished;
   function publish(record) {
-    const version = record ? JSON.stringify([record.phase, record.active, record.revision, record.notice]) : 'unavailable';
+    const version = record ? JSON.stringify([
+      record.phase, record.active, record.revision, record.notice, record.contextReceipts,
+    ]) : 'unavailable';
     if (version !== lastPublished && !contents.isDestroyed() && contents.getURL() === page.href) {
       contents.send(channels.update, record);
       lastPublished = version;
@@ -104,6 +106,7 @@ async function start() {
       const labels = project.roleReview.profileLabels;
       exchange = `${labels[plan.lead]} will assign a synthetic review to ${labels[plan.reviewer]}. `;
       exchange += 'The assigned reviewer can read the live plan’s Delivery Rules section. ';
+      exchange += 'DOSAI saves a local receipt for that read. ';
     }
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',

@@ -45,7 +45,9 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     ...(coordinate ? { transport: 'private-process-ipc', updates: 3 } : { turns: 3 }),
     externalCostLimitCents: 0,
     ...(reviewerModel ? { reviewerModel } : {}),
-    ...(roleReview ? { configurationDigest: roleReview.configurationDigest, context: reviewContextScope } : {}),
+    ...(roleReview ? {
+      configurationDigest: roleReview.configurationDigest, context: reviewContextScope, contextReceiptVersion: 1,
+    } : {}),
   });
   const tasks = Object.keys(project.snapshot().tasks);
   if (tasks.length !== 1 || tasks[0] !== 'review') throw new Error('A dedicated review database is required.');
@@ -56,7 +58,8 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   function view(saved = project.snapshot()) {
     return {
       ...saved, mode: 'managed-review', active: Boolean(attempt && !attempt.controller.signal.aborted),
-      notice,
+      notice: saved.contextReceipts === null && saved.phase === 'idle'
+        ? 'Open a fresh project folder to use context receipts.' : notice,
       ...(reviewerModel ? { reviewerModel, ...(saved.phase === 'idle' ? { roles } : {}) } : {}),
       ...(roleReview ? { profileLabels: roleReview.profileLabels } : {}),
     };
@@ -103,7 +106,8 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
         publish(view());
         await coordinate(broker, roles, { signal, publish: () => publish(view()), requireContext: Boolean(roleReview) });
         const saved = project.snapshot();
-        if (saved.phase !== 'complete' || saved.events.length !== fixturePlan.updates) {
+        if (saved.phase !== 'complete' || saved.events.length !== fixturePlan.updates ||
+            (roleReview && saved.contextReceipts.length !== 1)) {
           throw new Error('Local coordination fixture did not complete its review.');
         }
         return;
@@ -162,7 +166,8 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   }
 
   async function run() {
-    if (attempt || project.snapshot().phase !== 'idle') return view();
+    const saved = project.snapshot();
+    if (attempt || saved.phase !== 'idle' || saved.contextReceipts === null) return view(saved);
     const current = { controller: new AbortController() };
     attempt = current;
     current.completion = Promise.resolve().then(() => cycle(current));
