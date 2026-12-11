@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "security",
+      "path": "SECURITY.md",
+      "sha256": "ca0d053e6c97d6650b422b3096e5ef49c59a10c207b3d5e214203197aa51b28c",
+      "summary": "Safety rules, sensitive data, and stop-work requirements.",
+      "sections": [
+        {
+          "id": "phase-zero",
+          "heading": "## Phase 0 Boundary (`SECURITY.PHASE0`)"
+        },
+        {
+          "id": "sensitive-data",
+          "heading": "## Sensitive Data Rules"
+        },
+        {
+          "id": "prohibited-actions",
+          "heading": "## Prohibited During Phase 0"
+        },
+        {
+          "id": "stop-work",
+          "heading": "## Stop-Work Rules"
+        },
+        {
+          "id": "vulnerability-reporting",
+          "heading": "## Reporting a Vulnerability"
+        }
+      ]
+    },
+    {
+      "id": "agent-initialization",
+      "path": "AGENTS.md",
+      "sha256": "fda2665985d67772eef90450b32f7dc2406675774ba169c42fc268b1ed85b156",
+      "summary": "Initialization order, role adoption, and source authority.",
+      "sections": [
+        {
+          "id": "loading-order",
+          "heading": "## Required Loading Order"
+        },
+        {
+          "id": "role-adoption",
+          "heading": "## Role Adoption"
+        },
+        {
+          "id": "source-authority",
+          "heading": "## Source Authority"
+        },
+        {
+          "id": "working-rule",
+          "heading": "## Working Rule"
+        }
+      ]
+    },
+    {
+      "id": "product-specification",
+      "path": "docs/product/dosai-specification-v2.md",
+      "sha256": "ca793bd63df03f914191e2df77e4564dcc1380ad44068f4e6c2d73a681a0f82e",
+      "summary": "Current product intent and subsystem design.",
+      "sections": [
+        {
+          "id": "purpose",
+          "heading": "### **Purpose & Primary Function**"
+        },
+        {
+          "id": "core-subsystems",
+          "heading": "## 3. Core Subsystem Specifications"
+        },
+        {
+          "id": "roadmap",
+          "heading": "## 5. Implementation Roadmap & AI Review Best Practices"
+        }
+      ]
+    },
+    {
+      "id": "decision-register",
+      "path": "docs/decisions/README.md",
+      "sha256": "a6737a3152275088b971abfbe920fe5a78747ec6fe85e3d701500677bbb1b52e",
+      "summary": "Accepted architectural decisions and their status.",
+      "sections": [
+        {
+          "id": "register",
+          "heading": "## Decision Register"
+        }
+      ]
+    },
+    {
+      "id": "live-plan",
+      "path": "docs/development/live-development-plan.md",
+      "sha256": "054fe93d432bfe407318245665bd7520018bfa4fca7668043c56270d2b72e98f",
+      "summary": "Delivery status, phase dependencies, and evidence gates.",
+      "sections": [
+        {
+          "id": "document-roles",
+          "heading": "## Document Roles"
+        },
+        {
+          "id": "delivery-rules",
+          "heading": "## Delivery Rules"
+        },
+        {
+          "id": "phase-rollup",
+          "heading": "## Phase Rollup"
+        },
+        {
+          "id": "p3",
+          "heading": "## P3: Execution Capsules, Cancellation, and Watchdog"
+        }
+      ]
+    },
+    {
+      "id": "development-roles",
+      "path": "docs/development/ai-roles/README.md",
+      "sha256": "456addc494b301fcfbdc7285b555e5b5e350b8959b3090d213cdec63b49b55ab",
+      "summary": "Development role selection and adoption rules.",
+      "sections": [
+        {
+          "id": "purpose",
+          "heading": "## Purpose"
+        },
+        {
+          "id": "selection",
+          "heading": "## Role Selection"
+        },
+        {
+          "id": "authority",
+          "heading": "## Authority Hierarchy"
+        }
+      ]
+    },
+    {
+      "id": "role-assignments",
+      "path": "docs/development/ai-roles/assignments.md",
+      "sha256": "871689cf9b2daec744a0fd152aaa5cc0f0c120d0845bbca227ddf4a9a3918027",
+      "summary": "Current model-to-development-role assignments and change rules.",
+      "sections": [
+        {
+          "id": "assignments",
+          "heading": "## Current Assignments"
+        },
+        {
+          "id": "change-rules",
+          "heading": "## Change Rules"
+        }
+      ]
+    },
+    {
+      "id": "adr-0002",
+      "path": "docs/decisions/0002-typed-operations-policy-and-grants.md",
+      "sha256": "fa7a08df69ed4745b13d112958962ba98312966709a70663b742923e513de2b3",
+      "summary": "Typed operations, policy decisions, and immutable grants.",
+      "sections": [
+        {
+          "id": "decision",
+          "heading": "## Decision"
+        },
+        {
+          "id": "evidence",
+          "heading": "## Evidence Required"
+        }
+      ]
+    },
+    {
+      "id": "adr-0005",
+      "path": "docs/decisions/0005-workspace-leases-and-git-broker.md",
+      "sha256": "639a972baf7a4d4c67a882c3034ab2e8e5182176a018f030d912f316d113383b",
+      "summary": "Fenced leases, broker-owned worktrees, and typed Git operations.",
+      "sections": [
+        {
+          "id": "lease-authority",
+          "heading": "### Lease Authority"
+        },
+        {
+          "id": "workspace-containment",
+          "heading": "### Workspace Containment"
+        },
+        {
+          "id": "remote-mutation",
+          "heading": "### Remote Mutation and Pull Requests"
+        }
+      ]
+    },
+    {
+      "id": "adr-0006",
+      "path": "docs/decisions/0006-authenticated-packet-transport.md",
+      "sha256": "596298520dc9727ddb3c04d3000305c31e45965c55e49d43d859e7dae4ce6b93",
+      "summary": "Authenticated transport, untrusted agent data, and delivery semantics.",
+      "sections": [
+        {
+          "id": "channel-boundary",
+          "heading": "### Channel Boundary"
+        },
+        {
+          "id": "authority-and-provenance",
+          "heading": "### Authority and Provenance"
+        },
+        {
+          "id": "delivery-and-recovery",
+          "heading": "### Delivery, Backpressure, and Recovery"
+        }
+      ]
+    },
+    {
+      "id": "adr-0010",
+      "path": "docs/decisions/0010-canonical-evidence-and-lossy-derivations.md",
+      "sha256": "7ffc50150c3596ad4c998e8601a05b4de57fc84dd79d606952beb615771331ee",
+      "summary": "Integrity, provenance, and limits on derived evidence.",
+      "sections": [
+        {
+          "id": "canonical-evidence",
+          "heading": "### Canonical Evidence Contract"
+        },
+        {
+          "id": "derived-artifacts",
+          "heading": "### Derived Artifact Contract"
+        },
+        {
+          "id": "approval-and-lifecycle",
+          "heading": "### Approval, Display, Replay, and Lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "adr-0022",
+      "path": "docs/decisions/0022-one-run-existing-account-coordination-review.md",
+      "sha256": "3646185694c53a0aeb129de41962d6e6928485f3168ad011a6f344a2b0a066d8",
+      "summary": "One-run exception and conditions for a live pilot.",
+      "sections": [
+        {
+          "id": "decision",
+          "heading": "## Decision"
+        },
+        {
+          "id": "prerequisites",
+          "heading": "## Prerequisites for launch"
+        },
+        {
+          "id": "release-gates",
+          "heading": "## Effect on release gates"
+        }
+      ]
+    }
+  ]
+}
