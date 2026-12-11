@@ -106,7 +106,10 @@ async function start() {
       const labels = project.roleReview.profileLabels;
       exchange = `${labels[plan.lead]} will assign a synthetic review to ${labels[plan.reviewer]}. `;
       exchange += 'The assigned reviewer can read the live plan’s Delivery Rules section. ';
-      exchange += 'DOSAI saves a local receipt for that read. ';
+      if (plan.coverageReview) {
+        exchange += `${labels[plan.coverageReview.reviewer]} will review test coverage and can read the security policy’s Phase 0 Boundary section. `;
+      }
+      exchange += 'DOSAI saves a local receipt for each read. ';
     }
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',

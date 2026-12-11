@@ -65,10 +65,12 @@ async function runFixture(broker, actor, role, signal, publish) {
 export async function runLocalMcpFixtureReview(broker, roles, { signal, publish, requireContext = false }) {
   const cleanup = new AbortController();
   const sessionSignal = AbortSignal.any([signal, cleanup.signal, AbortSignal.timeout(deadlineMs)]);
+  const paired = requireContext && roles.test !== undefined;
   const workers = [
-    runFixture(broker, roles.lead, 'lead', sessionSignal, publish),
+    runFixture(broker, roles.lead, paired ? 'paired-lead' : 'lead', sessionSignal, publish),
     runFixture(broker, roles.review, requireContext ? 'scoped-specialist' : 'specialist', sessionSignal, publish),
   ];
+  if (paired) workers.push(runFixture(broker, roles.test, 'coverage-specialist', sessionSignal, publish));
   try {
     await Promise.all(workers);
     sessionSignal.throwIfAborted();

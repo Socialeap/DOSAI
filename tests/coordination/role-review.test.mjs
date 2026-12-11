@@ -24,6 +24,13 @@ function config(reviewer = 'reviewer-a', change = () => {}) {
   return Buffer.from(JSON.stringify(value));
 }
 
+function twoReviewerConfig(coverageReviewer = 'reviewer-b') {
+  return config('reviewer-a', value => {
+    value.version = 2;
+    value.assignments.coverageReviewer = coverageReviewer;
+  });
+}
+
 function fresh(t, roleConfig = config()) {
   const dir = mkdtempSync(join(tmpdir(), 'dosai-role-review-test-'));
   const path = join(dir, 'role-review.sqlite');
@@ -254,9 +261,100 @@ test('profile data cannot select execution, assign the same peer twice, or selec
     undefined, config('missing'),
     config('lead-fixture'),
     config('reviewer-a', value => { value.profiles[1].command = '/usr/bin/true'; }),
+    twoReviewerConfig('reviewer-a'), twoReviewerConfig('lead-fixture'), twoReviewerConfig('missing'),
   ]) {
     assert.throws(() => openProject(':memory:', { mode, roleConfig: bytes }), /role review configuration/i);
   }
+});
+
+test('one approved fixture lead receives both reviewer results with separate persisted receipts', async t => {
+  const { project, close, path, roleConfig } = fresh(t, twoReviewerConfig());
+  let approval;
+  let observe;
+  const review = reviewModule.createRoleBasedFixtureReview(project, record => observe(record), {
+    confirm(plan) {
+      assert.equal(approval, undefined);
+      assert.deepEqual(project.snapshot().events, []);
+      assert.deepEqual(project.snapshot().contextReceipts, []);
+      approval = plan;
+      return true;
+    },
+  });
+  const { body, nodes } = mountDashboard({ dosaiProject: {
+    async view() { return review.view(); },
+    subscribe(receive) { observe = receive; },
+  } });
+  await setImmediate();
+  assert.equal(body.dataset.pairedReview, 'true');
+  assert.equal(nodes.get('name-carbon').textContent, 'Reviewer B');
+  const saved = await review.run();
+  assert.equal(saved.phase, 'complete', saved.notice);
+  assert.equal(approval.coverageReview.reviewer, 'reviewer-b');
+  assert.equal(approval.coverageReview.context.id, 'security');
+  assert.equal(approval.coverageReview.context.section, 'phase-zero');
+  assert.equal(approval.contextReceiptVersion, 2);
+  assert.equal(approval.updates, 6);
+  assert.equal(saved.events.length, 6);
+  for (const [task, reviewer] of [['review', 'reviewer-a'], ['test', 'reviewer-b']]) {
+    assert.deepEqual(saved.events.filter(event => event.task === task).map(({ type, from, to }) => [type, from, to]), [
+      ['assignment', 'lead-fixture', reviewer], ['progress', reviewer, 'lead-fixture'], ['result', reviewer, 'lead-fixture'],
+    ]);
+    assert.equal(saved.tasks[task].status, 'complete');
+    assert.equal(nodes.get('done-' + task).checked, true);
+  }
+  assert.notEqual(saved.tasks.review.note, saved.tasks.test.note);
+  assert.deepEqual(saved.contextReceipts.map(({ task, reviewer, id, section }) => [task, reviewer, id, section]), [
+    ['review', 'reviewer-a', 'live-plan', 'delivery-rules'], ['test', 'reviewer-b', 'security', 'phase-zero'],
+  ]);
+  for (const receipt of saved.contextReceipts) {
+    assert.equal(receipt.version, 2);
+    assert.match(receipt.sourceSha256, /^[a-f0-9]{64}$/);
+    assert.equal(saved.events.find(event => event.task === receipt.task && event.type === 'assignment').sequence,
+      receipt.assignmentSequence);
+  }
+  assert.equal(nodes.get('context-receipts').children.length, 2);
+  close();
+  const reopened = openProject(path, { mode, roleConfig });
+  try {
+    assert.deepEqual(reopened.snapshot().contextReceipts, saved.contextReceipts);
+    assert.equal(reopened.snapshot().phase, 'complete');
+  } finally {
+    reopened.close();
+  }
+  assert.throws(() => openProject(path, { mode, roleConfig: config() }), /unexpected coordination database/i);
+});
+
+test('reviewers cannot cross assignments or context scopes, even when their task revisions are known', t => {
+  const { project } = fresh(t, twoReviewerConfig());
+  project.start(project.snapshot().roles);
+  const broker = brokerModule.createRoleReviewBroker(project);
+  const lead = broker.bind('lead-fixture');
+  const a = broker.bind('reviewer-a');
+  const b = broker.bind('reviewer-b');
+  const reviewScope = { id: 'live-plan', section: 'delivery-rules' };
+  const testScope = { id: 'security', section: 'phase-zero' };
+  const review = lead.call('dosai_assign_review', { task: 'review', expectedRevision: 0 });
+  const coverage = lead.call('dosai_assign_review', { task: 'test', expectedRevision: 0 });
+  assert.throws(() => a.call('dosai_context_get', testScope), /context request rejected/i);
+  assert.throws(() => b.call('dosai_context_get', reviewScope), /context request rejected/i);
+  assert.throws(() => b.call('dosai_read_project', { task: 'review' }), /arguments rejected/i);
+  assert.throws(() => a.call('dosai_report_review', {
+    task: 'test', expectedRevision: coverage.revision, note: 'checking',
+  }), /arguments rejected/i);
+  assert.throws(() => b.call('dosai_report_review', {
+    expectedRevision: coverage.revision, note: 'checking',
+  }), /update rejected/i);
+  assert.deepEqual(project.snapshot().contextReceipts, []);
+  a.call('dosai_context_get', reviewScope);
+  b.call('dosai_context_get', testScope);
+  assert.throws(() => b.call('dosai_report_review', {
+    expectedRevision: review.revision, note: 'checking',
+  }), /update rejected/i);
+  const stopped = broker.stop();
+  assert.equal(stopped.contextReceipts.length, 2);
+  assert.throws(() => a.call('dosai_context_get', reviewScope), /closed|revoked/i);
+  assert.throws(() => b.call('dosai_context_get', testScope), /closed|revoked/i);
+  assert.deepEqual(project.snapshot(), stopped);
 });
 
 test('the desktop configuration reader rejects shared, linked, and oversized files', t => {

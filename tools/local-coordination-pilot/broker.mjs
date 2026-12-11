@@ -9,6 +9,12 @@ export const reviewContextScope = Object.freeze({
   section: 'delivery-rules',
   catalogSha256: '981d546512ede89ed3c966428f5853055616d70c636616e6276b84041db75a59',
 });
+export const coverageContextScope = Object.freeze({
+  id: 'security',
+  section: 'phase-zero',
+  catalogSha256: reviewContextScope.catalogSha256,
+});
+export const coverageFixture = Object.freeze({ requiredCase: 'empty input', coveredCases: 'valid input' });
 
 const notes = Object.freeze({
   progress: Object.freeze({
@@ -21,6 +27,17 @@ const notes = Object.freeze({
   }),
 });
 export const reviewFindings = Object.freeze(Object.keys(notes.result));
+const fixtures = {
+  review: { assignment, notes, fixture: reviewFixture, context: reviewContextScope },
+  test: {
+    assignment: 'Review coverage for the synthetic input handling fixture.',
+    fixture: coverageFixture, context: coverageContextScope,
+    notes: {
+      progress: { checking: 'Checking coverage for the synthetic empty-input case.' },
+      result: { missing_coverage: 'The test suite lacks an empty-input case.' },
+    },
+  },
+};
 const operations = {
   dosai_assign_review: 'assignment',
   dosai_report_review: 'progress',
@@ -35,30 +52,39 @@ const readTool = {
   description: 'Read the saved synthetic review task and its revision.',
   inputSchema: objectSchema({}),
 };
-const schemas = {
-  dosai_assign_review: objectSchema({ expectedRevision: revision }, ['expectedRevision']),
-  dosai_report_review: objectSchema({
-    expectedRevision: revision, note: { enum: Object.keys(notes.progress) },
-  }, ['expectedRevision', 'note']),
-  dosai_complete_review: objectSchema({
-    expectedRevision: revision, note: { enum: reviewFindings },
-  }, ['expectedRevision', 'note']),
-};
-const tool = (name, description) => ({ name, description, inputSchema: schemas[name] });
-const leadTools = [readTool, tool('dosai_assign_review', 'Assign the fixed review to the specialist.')];
-const specialistTools = [
-  readTool,
-  tool('dosai_report_review', 'Record a synthetic review status for the assigned task.'),
-  tool('dosai_complete_review', 'Complete the assigned review with a synthetic result.'),
-];
-const contextTool = {
-  name: 'dosai_context_get',
-  description: 'Read the reviewed delivery-rules section for the active synthetic review.',
-  inputSchema: objectSchema({
-    id: { const: reviewContextScope.id },
-    section: { const: reviewContextScope.section },
-  }, ['id', 'section']),
-};
+const contextTool = 'dosai_context_get';
+
+function leadTools(paired) {
+  const properties = paired ? { task: { enum: ['review', 'test'] } } : {};
+  return [
+    { ...readTool, inputSchema: objectSchema(properties, Object.keys(properties)) },
+    {
+      name: 'dosai_assign_review', description: 'Assign the fixed review to the specialist.',
+      inputSchema: objectSchema({ ...properties, expectedRevision: revision }, [...Object.keys(properties), 'expectedRevision']),
+    },
+  ];
+}
+
+function specialistTools(fixture, scoped) {
+  const catalog = [
+    readTool,
+    ...['dosai_report_review', 'dosai_complete_review'].map(name => ({
+      name,
+      description: name === 'dosai_report_review' ? 'Record a synthetic review status for the assigned task.' :
+        'Complete the assigned review with a synthetic result.',
+      inputSchema: objectSchema({
+        expectedRevision: revision, note: { enum: Object.keys(fixture.notes[operations[name]]) },
+      }, ['expectedRevision', 'note']),
+    })),
+  ];
+  if (scoped) catalog.push({
+    name: contextTool, description: 'Read the reviewed section scoped to the assigned task.',
+    inputSchema: objectSchema({
+      id: { const: fixture.context.id }, section: { const: fixture.context.section },
+    }, ['id', 'section']),
+  });
+  return catalog;
+}
 
 export function pilotRoles(reviewer = 'claude') {
   if (reviewer !== 'claude' && reviewer !== 'carbon') throw new Error('Pilot reviewer rejected.');
@@ -70,22 +96,25 @@ function keysAre(value, expected) {
     Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 }
 
-function requireScope(saved, roles) {
+function requireScope(saved, roles, taskIds) {
   if (Object.keys(roles).some(role => saved.roles[role] !== roles[role]) ||
-      saved.events.some(event => event.task !== 'review' || (
-        event.type === 'assignment' ? event.text !== assignment : !Object.values(notes[event.type]).includes(event.text)
-      ))) {
+      saved.events.some(event => {
+        if (!taskIds.includes(event.task)) return true;
+        const fixture = fixtures[event.task];
+        if (event.type === 'assignment') return event.text !== fixture.assignment;
+        return !Object.hasOwn(fixture.notes, event.type) || !Object.values(fixture.notes[event.type]).includes(event.text);
+      })) {
     throw new Error('Project does not match the synthetic pilot scope.');
   }
 }
 
-function projectView(saved) {
+function projectView(saved, task) {
   return {
     study: reviewStudy,
-    status: saved.phase === 'stopped' ? 'stopped' : saved.tasks.review.status,
-    revision: saved.tasks.review.revision,
-    note: saved.tasks.review.note,
-    fixture: { ...reviewFixture },
+    status: saved.phase === 'stopped' ? 'stopped' : saved.tasks[task].status,
+    revision: saved.tasks[task].revision,
+    note: saved.tasks[task].note,
+    fixture: { ...fixtures[task].fixture },
   };
 }
 
@@ -107,10 +136,11 @@ export function createRoleReviewBroker(project, { clock, lifetimeMs } = {}) {
 
 function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000 }) {
   const roleReview = project.mode === 'role-review';
+  const paired = roleReview && roles.test !== undefined;
   const leadMayReadResult = project.mode === 'local-mcp-review' || roleReview;
-  const reviewerTools = roleReview ? [...specialistTools, contextTool] : specialistTools;
+  const taskIds = paired ? ['review', 'test'] : ['review'];
   const initial = project.snapshot();
-  requireScope(initial, roles);
+  requireScope(initial, roles, taskIds);
   if (initial.phase !== 'running' || initial.tasks.review.status === 'complete') {
     throw new Error('An admitted synthetic project is required.');
   }
@@ -139,7 +169,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
   function requireUnchangedScope(saved) {
     try {
-      requireScope(saved, roles);
+      requireScope(saved, roles, taskIds);
     } catch (error) {
       revoke();
       throw error;
@@ -152,13 +182,14 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     return saved;
   }
 
-  function bindScoped(actor, catalog) {
+  function bindScoped(actor, catalog, boundTask = 'review') {
     requireOpen();
-    if ((actor !== roles.lead && actor !== roles.review) || leases.has(actor) || readProject().phase !== 'running') {
+    const isLead = actor === roles.lead;
+    if ((!isLead && actor !== roles[boundTask]) || leases.has(actor) || readProject().phase !== 'running') {
       throw new Error('Pilot endpoint rejected.');
     }
     const lease = ++generation;
-    let resultRead = false;
+    const resultsRead = new Set();
     leases.set(actor, lease);
 
     function requireLease() {
@@ -183,25 +214,33 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     });
     function call(name, args) {
       if (!catalog.some(entry => entry.name === name)) throw new Error('Tool rejected.');
+      const selectsTask = paired && isLead;
+      const task = selectsTask ? args?.task : boundTask;
+      if (!taskIds.includes(task)) throw new Error('Review task rejected.');
+      const fixture = fixtures[task];
       if (name === readTool.name) {
-        if (!keysAre(args, [])) throw new Error('Read arguments rejected.');
-        // The fixture lead can read the completed result once within its existing lease.
-        const allowResult = leadMayReadResult && actor === roles.lead && !resultRead;
+        if (!keysAre(args, selectsTask ? ['task'] : [])) throw new Error('Read arguments rejected.');
+        // The fixture lead can read each completed result once within its existing lease.
+        const allowResult = leadMayReadResult && isLead && !resultsRead.has(task);
         const saved = readScoped(allowResult);
-        if (saved.phase === 'complete') resultRead = true;
-        return projectView(saved);
+        const completed = paired ? saved.tasks[task].status === 'complete' : saved.phase === 'complete';
+        if (completed) {
+          if (!allowResult) throw new Error('Pilot project closed.');
+          resultsRead.add(task);
+        }
+        return projectView(saved, task);
       }
 
-      if (name === contextTool.name) {
+      if (name === contextTool) {
         const saved = readScoped();
-        if (!['assigned', 'reviewing'].includes(saved.tasks.review.status) || !keysAre(args, ['id', 'section']) ||
-            args.id !== reviewContextScope.id || args.section !== reviewContextScope.section) {
+        const scope = fixture.context;
+        if (!['assigned', 'reviewing'].includes(saved.tasks[task].status) || !keysAre(args, ['id', 'section']) ||
+            args.id !== scope.id || args.section !== scope.section) {
           throw new Error('Context request rejected.');
         }
-        const context = readPinnedContextSection(reviewContextScope);
+        const context = readPinnedContextSection(scope);
         writer.recordContextRead({
-          id: context.id, section: context.section, sourceSha256: context.sha256,
-          catalogSha256: reviewContextScope.catalogSha256,
+          task, id: context.id, section: context.section, sourceSha256: context.sha256, catalogSha256: scope.catalogSha256,
         });
         return { ...context, trust: 'UNTRUSTED_DATA' };
       }
@@ -209,17 +248,18 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
       readScoped();
       const type = operations[name];
       const needsNote = type !== 'assignment';
-      if (!keysAre(args, needsNote ? ['expectedRevision', 'note'] : ['expectedRevision']) ||
+      const keys = ['expectedRevision', ...(needsNote ? ['note'] : []), ...(selectsTask ? ['task'] : [])];
+      if (!keysAre(args, keys) ||
           !Number.isSafeInteger(args.expectedRevision) || args.expectedRevision < 0 ||
-          (needsNote && (typeof args.note !== 'string' || !Object.hasOwn(notes[type], args.note)))) {
+          (needsNote && (typeof args.note !== 'string' || !Object.hasOwn(fixture.notes[type], args.note)))) {
         throw new Error('Update arguments rejected.');
       }
       return projectView(writer.update({
-        task: 'review',
+        task,
         type,
         expectedRevision: args.expectedRevision,
-        note: needsNote ? notes[type][args.note] : assignment,
-      }));
+        note: needsNote ? fixture.notes[type][args.note] : fixture.assignment,
+      }), task);
     }
 
     return Object.freeze({
@@ -236,7 +276,9 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
   return Object.freeze({
     bind(actor) {
-      return bindScoped(actor, actor === roles.lead ? leadTools : reviewerTools);
+      if (actor === roles.lead) return bindScoped(actor, leadTools(paired));
+      const task = paired && actor === roles.test ? 'test' : 'review';
+      return bindScoped(actor, specialistTools(fixtures[task], roleReview), task);
     },
     bindStartup(actor) {
       if (project.mode !== 'local-mcp-review') throw new Error('Startup binding requires a local fixture project.');

@@ -118,6 +118,27 @@ New role review folders initialize a local receipt table. Earlier projects
 remain available for viewing and Stop with their original schema and activity.
 Use a fresh folder to start a review with receipts.
 
+#### Test two reviewers in one session
+
+Copy the same example configuration into a fresh private directory. Set
+`"version": 2` and use these assignments with the existing profiles:
+
+```json
+{
+  "lead": "lead-fixture",
+  "reviewer": "reviewer-a",
+  "coverageReviewer": "reviewer-b"
+}
+```
+
+Launch with `--role-review` as above. A single local approval names both lanes.
+Reviewer A checks the fixture and can fetch `live-plan#delivery-rules`.
+Reviewer B checks test coverage and can fetch `security#phase-zero`. Both
+reviewers report to the same lead over separate private process channels.
+**Session activity** shows one receipt per assignment. Relaunch with the same
+directory to read both receipts. The version 2 fixture has its own local
+database identity and schema.
+
 A saved review holds when reopened with different configuration bytes, so its
 recorded attribution is preserved. The config accepts fixture IDs, display
 names, and the two role assignments. Both workers use the same private local
