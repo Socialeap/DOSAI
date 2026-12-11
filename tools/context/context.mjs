@@ -6,6 +6,7 @@ import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 
 const catalogPath = 'docs/context/catalog.json';
 const packPath = 'docs/context/pack.md';
+const checkoutRoot = fileURLToPath(new URL('../../', import.meta.url));
 const maxCatalogBytes = 32 * 1024;
 const maxSourceBytes = 256 * 1024;
 const maxOutputBytes = 12 * 1024;
@@ -66,8 +67,10 @@ function exactKeys(value, keys) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-function loadCatalog(root) {
+function loadCatalog(root, expectedCatalogSha256) {
   const bytes = readBounded(root, catalogPath, maxCatalogBytes);
+  const catalogSha256 = sha256(bytes);
+  if (expectedCatalogSha256 !== undefined && catalogSha256 !== expectedCatalogSha256) hold('CATALOG_STALE');
   let catalog;
   try {
     catalog = parseStrictJsonBytes(bytes);
@@ -103,7 +106,7 @@ function loadCatalog(root) {
     entries.set(entry.id, { ...entry, sections });
     paths.add(pathKey);
   }
-  return { entries, catalogSha256: sha256(bytes) };
+  return { entries, catalogSha256 };
 }
 
 // The catalog lists exact ATX headings observed outside fenced code blocks.
@@ -139,9 +142,9 @@ function selectSection(document, heading) {
   return text;
 }
 
-function openContext(root) {
+function openContext(root, expectedCatalogSha256) {
   const canonicalRoot = realpathSync(root);
-  const { entries, catalogSha256 } = loadCatalog(canonicalRoot);
+  const { entries, catalogSha256 } = loadCatalog(canonicalRoot, expectedCatalogSha256);
 
   function source(entry) {
     const bytes = readBounded(canonicalRoot, entry.path, maxSourceBytes);
@@ -229,13 +232,18 @@ function openContext(root) {
   };
 }
 
+export function readPinnedContextSection({ id, section, catalogSha256 }, root = checkoutRoot) {
+  if (typeof catalogSha256 !== 'string' || !digestPattern.test(catalogSha256)) hold('INVALID_REQUEST');
+  return openContext(root, catalogSha256).get(id, section);
+}
+
 const commands = new Map([['index', 0], ['sections', 1], ['get', 2], ['pack', 0], ['check', 0]]);
 
 if (import.meta.main) {
   try {
     const [command, ...args] = process.argv.slice(2);
     if (commands.get(command) !== args.length || args.some(arg => !identifier.test(arg))) hold('INVALID_REQUEST');
-    const context = openContext(fileURLToPath(new URL('../../', import.meta.url)));
+    const context = openContext(checkoutRoot);
     const result = context[command](...args);
     process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result) + '\n');
   } catch (error) {

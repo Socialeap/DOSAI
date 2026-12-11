@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createPilotBroker, createRoleReviewBroker, pilotRoles, reviewFixture, reviewStudy } from './broker.mjs';
+import {
+  createPilotBroker, createRoleReviewBroker, pilotRoles, reviewContextScope, reviewFixture, reviewStudy,
+} from './broker.mjs';
 import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
@@ -43,7 +45,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     ...(coordinate ? { transport: 'private-process-ipc', updates: 3 } : { turns: 3 }),
     externalCostLimitCents: 0,
     ...(reviewerModel ? { reviewerModel } : {}),
-    ...(roleReview ? { configurationDigest: roleReview.configurationDigest } : {}),
+    ...(roleReview ? { configurationDigest: roleReview.configurationDigest, context: reviewContextScope } : {}),
   });
   const tasks = Object.keys(project.snapshot().tasks);
   if (tasks.length !== 1 || tasks[0] !== 'review') throw new Error('A dedicated review database is required.');
@@ -99,7 +101,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       if (coordinate) {
         notice = undefined;
         publish(view());
-        await coordinate(broker, roles, { signal, publish: () => publish(view()) });
+        await coordinate(broker, roles, { signal, publish: () => publish(view()), requireContext: Boolean(roleReview) });
         const saved = project.snapshot();
         if (saved.phase !== 'complete' || saved.events.length !== fixturePlan.updates) {
           throw new Error('Local coordination fixture did not complete its review.');
