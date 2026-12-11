@@ -40,7 +40,8 @@
       if (savedProject) renderProject(savedProject);
       else renderIdle();
     });
-    return { agent, card, role, state: byId('state-' + agent) };
+    const slot = Object.keys(defaultRoles).find(key => defaultRoles[key] === agent);
+    return { agent, card, role, slot, state: byId('state-' + agent), name: byId('name-' + agent) };
   });
 
   function nodeRoleLocked() {
@@ -48,6 +49,7 @@
   }
 
   function agentLabel(agent) {
+    if (savedProject?.profileLabels) return savedProject.profileLabels[agent];
     if (managed && savedProject.reviewerModel === 'gemini-4-hydrogen' && agent === 'carbon') {
       return 'Antigravity Hydrogen';
     }
@@ -55,7 +57,7 @@
   }
 
   function render({ phase, states: tasks, events }) {
-    byId('name-carbon').textContent = agentLabel('carbon');
+    const configured = Boolean(savedProject?.profileLabels);
     const running = phase === 'running';
     graph.dataset.phase = phase;
     status.textContent = outcomes[phase];
@@ -63,7 +65,10 @@
     stop.disabled = !running;
 
     for (const node of nodes) {
-      const role = Object.keys(roles).find(key => roles[key] === node.agent);
+      const role = configured ? node.slot : Object.keys(roles).find(key => roles[key] === node.agent);
+      const label = agentLabel(configured ? roles[role] : node.agent);
+      node.name.textContent = label ?? '';
+      node.role.ariaLabel = label ? 'Role for ' + label : 'Role';
       node.card.dataset.role = role;
       node.role.value = role;
       node.role.disabled = running;
@@ -126,7 +131,8 @@
       }
     } else if (managed) {
       document.body.dataset.reviewMode = 'managed';
-      byId('mode').textContent = saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
+      byId('mode').textContent = saved.profileLabels ? 'Offline role-based review' :
+        saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = 'Run review';
       run.disabled = saved.active || saved.phase !== 'idle';
       stop.disabled = !saved.active && saved.phase !== 'running';

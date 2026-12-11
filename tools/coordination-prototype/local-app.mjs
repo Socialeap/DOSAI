@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openProject } from './project-store.mjs';
+import { readRoleReviewConfig } from './role-review-config.mjs';
 import { projectDemo } from './project-demo.mjs';
 import { createClientStartupCheck } from './client-startup.mjs';
 import {
-  createAntigravityFixtureReview, createLocalMcpFixtureReview, createManagedReview,
+  createAntigravityFixtureReview, createLocalMcpFixtureReview, createManagedReview, createRoleBasedFixtureReview,
 } from '../local-coordination-pilot/managed-review.mjs';
 
 const channels = {
@@ -36,12 +37,15 @@ async function start() {
   const clientCheck = googleAcp || args[0] === '--client-check';
   const hydrogen = args[0] === '--hydrogen-review';
   const localMcp = args[0] === '--local-mcp-review';
-  const managed = clientCheck || hydrogen || localMcp || args[0] === '--managed-review';
-  const mode = localMcp ? 'local-mcp-review' : hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
+  const roleBased = args[0] === '--role-review';
+  const managed = clientCheck || hydrogen || localMcp || roleBased || args[0] === '--managed-review';
+  const mode = roleBased ? 'role-review' : localMcp ? 'local-mcp-review' :
+    hydrogen ? 'antigravity-review' : managed ? 'managed-review' : 'demo';
   const [root, ...extra] = managed ? args.slice(1) : args;
   if (!root || !isAbsolute(root) || extra.length) throw new Error('One absolute project directory is required.');
   privatePath(root, true);
   if (!clientCheck) {
+    const roleConfig = roleBased ? readRoleReviewConfig(root) : undefined;
     const database = join(root, managed ? `${mode}.sqlite` : 'coordination-project.sqlite');
     try {
       closeSync(openSync(database, 'wx', 0o600));
@@ -49,7 +53,7 @@ async function start() {
       if (error.code !== 'EEXIST') throw error;
     }
     privatePath(database, false);
-    project = openProject(database, { mode });
+    project = openProject(database, { mode, roleConfig });
   }
 
   profile = mkdtempSync(join(tmpdir(), 'dosai-coordination-profile-'));
@@ -92,10 +96,14 @@ async function start() {
       lastPublished = version;
     }
   }
-  async function confirm(_plan, digest, signal) {
+  async function confirm(plan, digest, signal) {
     const reviewer = hydrogen ? 'Antigravity Hydrogen' : 'Claude Code';
-    const exchange = localMcp ? 'Two separate local fixture processes will share the synthetic checklist. ' :
+    let exchange = localMcp ? 'Two separate local fixture processes will share the synthetic checklist. ' :
       `GPT Codex and ${reviewer} stand-ins will exchange a synthetic review in this project. `;
+    if (roleBased) {
+      const labels = project.roleReview.profileLabels;
+      exchange = `${labels[plan.lead]} will assign a synthetic review to ${labels[plan.reviewer]}. `;
+    }
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',
       message: 'Allow one offline review?',
@@ -121,7 +129,8 @@ async function start() {
     confirm,
     sdkFixture: () => Buffer.from('{"finding":"missing_validation"}'),
   }) : localMcp ? createLocalMcpFixtureReview(project, publish, { confirm }) :
-    managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
+    roleBased ? createRoleBasedFixtureReview(project, publish, { confirm }) :
+      managed ? createManagedReview(project, publish, { confirm }) : projectDemo(project, publish);
   if (managed) stopManagedReview = controller.shutdown;
 
   function handle(channel, count, action) {

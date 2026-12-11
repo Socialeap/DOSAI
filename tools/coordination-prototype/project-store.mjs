@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { parseRoleReviewConfig } from './role-review-config.mjs';
 import './session.js';
 
 const { defaultRoles, isRoleMap, names, tasks } = globalThis.dosaiCoordinationPrototype;
@@ -17,15 +18,19 @@ function taskState(events, id) {
   };
 }
 
-export function openProject(path, { mode = 'demo' } = {}) {
+export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   const applicationIds = {
     demo: 0x444f5341, 'managed-review': 0x44535231, 'antigravity-review': 0x44535232,
-    'local-mcp-review': 0x44535233,
+    'local-mcp-review': 0x44535233, 'role-review': 0x44535234,
   };
   if (typeof mode !== 'string' || !Object.hasOwn(applicationIds, mode)) throw new Error('Unknown coordination mode.');
+  if (mode !== 'role-review' && roleConfig !== undefined) throw new Error('Unexpected role review configuration.');
+  const roleReview = mode === 'role-review' ? parseRoleReviewConfig(roleConfig) : undefined;
   // Each reviewed fixture uses its own database identity.
   const applicationId = applicationIds[mode];
   const taskIds = mode === 'demo' ? Object.keys(tasks) : ['review'];
+  const scopeColumn = roleReview ? 'configuration_digest' : 'tester';
+  const defaultTeam = roleReview?.roles ?? defaultRoles;
   const db = new DatabaseSync(path);
 
   function identified() {
@@ -45,7 +50,7 @@ export function openProject(path, { mode = 'demo' } = {}) {
       if (identified()) return;
       db.exec(`CREATE TABLE team (
           id INTEGER PRIMARY KEY CHECK(id = 1),
-          lead TEXT NOT NULL, reviewer TEXT NOT NULL, tester TEXT NOT NULL,
+          lead TEXT NOT NULL, reviewer TEXT NOT NULL, ${scopeColumn} TEXT NOT NULL,
           stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0, 1))
         ) STRICT;
         CREATE TABLE event (
@@ -57,6 +62,7 @@ export function openProject(path, { mode = 'demo' } = {}) {
         ) STRICT;
         PRAGMA application_id=${applicationId};`);
     });
+    if (roleReview) snapshot();
   } catch (error) {
     db.close();
     throw error;
@@ -75,14 +81,23 @@ export function openProject(path, { mode = 'demo' } = {}) {
   }
 
   function rolesAllowed(roles) {
+    if (roleReview) {
+      return roles !== null && typeof roles === 'object' && Object.keys(roles).length === 2 &&
+        roles.lead === defaultTeam.lead && roles.review === defaultTeam.review;
+    }
     return isRoleMap(roles) &&
       (mode !== 'antigravity-review' || (roles.lead === 'codex' && roles.review === 'carbon')) &&
       (mode !== 'local-mcp-review' || (roles.lead === 'codex' && roles.review === 'claude'));
   }
 
   function read() {
-    const team = db.prepare('SELECT lead, reviewer, tester, stopped FROM team WHERE id = 1').get();
-    const roles = team ? { lead: team.lead, review: team.reviewer, test: team.tester } : defaultRoles;
+    const team = db.prepare(`SELECT lead, reviewer, ${scopeColumn}, stopped FROM team WHERE id = 1`).get();
+    const roles = team ? {
+      lead: team.lead, review: team.reviewer, ...(roleReview ? {} : { test: team.tester }),
+    } : defaultTeam;
+    if (team && roleReview && team.configuration_digest !== roleReview.configurationDigest) {
+      throw new Error('Saved role review scope changed.');
+    }
     if (team && !rolesAllowed(roles)) throw new Error('Invalid recorded roles.');
     const rows = db.prepare('SELECT sequence, task, type, actor, note FROM event ORDER BY sequence LIMIT ?')
       .all(maxEvents + 1);
@@ -114,14 +129,15 @@ export function openProject(path, { mode = 'demo' } = {}) {
     if (!rolesAllowed(roles)) throw new Error('Invalid team.');
     return transaction('BEGIN IMMEDIATE', () => {
       if (read().phase !== 'idle') throw new Error('Project already has a team.');
-      db.prepare('INSERT INTO team (id, lead, reviewer, tester) VALUES (1, ?, ?, ?)')
-        .run(roles.lead, roles.review, roles.test);
+      db.prepare(`INSERT INTO team (id, lead, reviewer, ${scopeColumn}) VALUES (1, ?, ?, ?)`)
+        .run(roles.lead, roles.review, roleReview?.configurationDigest ?? roles.test);
       return read();
     });
   }
 
   function forActor(actor, assertAdmitted = () => {}) {
-    if (typeof actor !== 'string' || !Object.hasOwn(names, actor)) throw new Error('Unknown actor.');
+    const known = roleReview ? roleReview.profileLabels : names;
+    if (typeof actor !== 'string' || !Object.hasOwn(known, actor)) throw new Error('Unknown actor.');
     function update({ task, type, expectedRevision, note }) {
       if (!taskIds.includes(task) ||
           typeof type !== 'string' || !Object.hasOwn(priorStates, type) ||
@@ -153,7 +169,9 @@ export function openProject(path, { mode = 'demo' } = {}) {
     });
   }
 
-  return Object.freeze({ mode, snapshot, start, forActor, stop, close: () => db.close() });
+  return Object.freeze({
+    mode, ...(roleReview ? { roleReview } : {}), snapshot, start, forActor, stop, close: () => db.close(),
+  });
 }
 
 function validNote(note) {

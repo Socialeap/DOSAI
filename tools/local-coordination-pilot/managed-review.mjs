@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createPilotBroker, pilotRoles, reviewFixture, reviewStudy } from './broker.mjs';
+import { createPilotBroker, createRoleReviewBroker, pilotRoles, reviewFixture, reviewStudy } from './broker.mjs';
 import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
@@ -16,6 +16,13 @@ export function createLocalMcpFixtureReview(project, publish, { confirm }) {
   return createReview(project, publish, { confirm, coordinate: runLocalMcpFixtureReview, roles: pilotRoles() });
 }
 
+export function createRoleBasedFixtureReview(project, publish, { confirm }) {
+  if (project.mode !== 'role-review' || !project.roleReview) {
+    throw new Error('A dedicated role review project is required.');
+  }
+  return createReview(project, publish, { confirm, coordinate: runLocalMcpFixtureReview, roles: project.roleReview.roles });
+}
+
 export function createAntigravityFixtureReview(project, publish, { confirm, sdkFixture, codexFixture }) {
   if (project.mode !== 'antigravity-review') throw new Error('A dedicated Antigravity review database is required.');
   const review = createAntigravitySdkFixtureTurn(sdkFixture);
@@ -29,12 +36,14 @@ export function createAntigravityFixtureReview(project, publish, { confirm, sdkF
 }
 
 function createReview(project, publish, { confirm, execute, roles, reviewerModel, includedLead, coordinate }) {
+  const roleReview = project.roleReview;
   const fixturePlan = Object.freeze({
     version: 1, mode: coordinate ? 'offline-local-mcp-fixture' : 'offline-fixture',
     study: reviewStudy, fixture: reviewFixture, lead: roles.lead, reviewer: roles.review,
     ...(coordinate ? { transport: 'private-process-ipc', updates: 3 } : { turns: 3 }),
     externalCostLimitCents: 0,
     ...(reviewerModel ? { reviewerModel } : {}),
+    ...(roleReview ? { configurationDigest: roleReview.configurationDigest } : {}),
   });
   const tasks = Object.keys(project.snapshot().tasks);
   if (tasks.length !== 1 || tasks[0] !== 'review') throw new Error('A dedicated review database is required.');
@@ -47,6 +56,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       ...saved, mode: 'managed-review', active: Boolean(attempt && !attempt.controller.signal.aborted),
       notice,
       ...(reviewerModel ? { reviewerModel, ...(saved.phase === 'idle' ? { roles } : {}) } : {}),
+      ...(roleReview ? { profileLabels: roleReview.profileLabels } : {}),
     };
   }
 
@@ -82,7 +92,9 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       signal.throwIfAborted();
       project.start(roles);
       started = true;
-      const broker = createPilotBroker(project, { lifetimeMs: 12_000, reviewer: roles.review });
+      const broker = roleReview
+        ? createRoleReviewBroker(project, { lifetimeMs: 12_000 })
+        : createPilotBroker(project, { lifetimeMs: 12_000, reviewer: roles.review });
       current.broker = broker;
       if (coordinate) {
         notice = undefined;

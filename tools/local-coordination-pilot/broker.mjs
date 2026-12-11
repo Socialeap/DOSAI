@@ -74,11 +74,24 @@ function projectView(saved) {
   };
 }
 
-export function createPilotBroker(project, { clock = () => performance.now(), lifetimeMs = 120_000, reviewer } = {}) {
+export function createPilotBroker(project, { clock, lifetimeMs, reviewer } = {}) {
   const roles = pilotRoles(reviewer);
+  if (project.mode === 'role-review') throw new Error('A role review broker is required.');
   if (roles.review === 'carbon' && project.mode !== 'antigravity-review') {
     throw new Error('A dedicated Antigravity review database is required.');
   }
+  return createFixtureBroker(project, roles, { clock, lifetimeMs });
+}
+
+export function createRoleReviewBroker(project, { clock, lifetimeMs } = {}) {
+  if (project.mode !== 'role-review' || !project.roleReview) {
+    throw new Error('A dedicated role review project is required.');
+  }
+  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs });
+}
+
+function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000 }) {
+  const leadMayReadResult = project.mode === 'local-mcp-review' || project.mode === 'role-review';
   const initial = project.snapshot();
   requireScope(initial, roles);
   if (initial.phase !== 'running' || initial.tasks.review.status === 'complete') {
@@ -155,8 +168,8 @@ export function createPilotBroker(project, { clock = () => performance.now(), li
       if (!catalog.some(entry => entry.name === name)) throw new Error('Tool rejected.');
       if (name === readTool.name) {
         if (!keysAre(args, [])) throw new Error('Read arguments rejected.');
-        // The original fixture lead can read the completed result once within its existing lease.
-        const allowResult = project.mode === 'local-mcp-review' && actor === roles.lead && !resultRead;
+        // The fixture lead can read the completed result once within its existing lease.
+        const allowResult = leadMayReadResult && actor === roles.lead && !resultRead;
         const saved = readScoped(allowResult);
         if (saved.phase === 'complete') resultRead = true;
         return projectView(saved);
