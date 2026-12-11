@@ -73,6 +73,38 @@ location, even when its window is open on the Mac. Live spend verification
 and local approval remain required. The [native-builder pair](../../docs/decisions/0018-native-linux-independent-builders.md)
 qualifies reproducible Linux guest artifacts independently of this checklist.
 
+### Run a role-based review offline
+
+Use the pinned Electron runtime and a fresh private project directory. Copy
+the [example configuration](role-review.example.json) into that directory.
+It assigns a lead and a reviewer from the listed fixture profiles.
+
+```sh
+mkdir -p evidence
+role_review_dir=$(mktemp -d "$PWD/evidence/role-review.XXXXXXXX")
+install -m 0600 tools/coordination-prototype/role-review.example.json "$role_review_dir/role-review.json"
+"$HOME/.local/bin/codex-heavy" "$PWD/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" \
+  "$PWD/tools/coordination-prototype/local-app.mjs" --role-review "$role_review_dir"
+```
+
+1. Select **Run review** and approve the named pair in the native dialog.
+   The diagram and shared checklist show the saved assignment, progress, and
+   result from two fixed local fixture processes.
+2. Relaunch with the same directory and configuration to see the result in
+   `role-review.sqlite`. Use **Stop** to close an interrupted review. The
+   automated Stop test exercises cancellation between progress and result.
+3. To swap reviewers, prepare a fresh directory with the command above
+   through the file copy. Set `assignments.reviewer` to `reviewer-b` in that
+   copy before launching, then approve the new session locally.
+
+The approval plan binds the exact configuration digest. A saved review holds
+when reopened with different configuration bytes, so its recorded attribution
+is preserved. The config accepts fixture IDs, display names, and the two role
+assignments. It has no settings for executables, provider calls, or tools.
+Both workers use the same private local fixture channels and revision checks as
+the local MCP review. All live client, spend, and native-builder gates apply
+independently.
+
 ### Codex → Hydrogen offline review
 
 From the repository root, open a dedicated Hydrogen review project.

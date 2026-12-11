@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "profiles": [
+    { "id": "lead-fixture", "displayName": "Lead fixture" },
+    { "id": "reviewer-a", "displayName": "Reviewer A" },
+    { "id": "reviewer-b", "displayName": "Reviewer B" }
+  ],
+  "assignments": {
+    "lead": "lead-fixture",
+    "reviewer": "reviewer-a"
+  }
+}

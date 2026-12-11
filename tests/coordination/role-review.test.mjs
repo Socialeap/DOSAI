@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import test from 'node:test';
+
+import { openProject } from '../../tools/coordination-prototype/project-store.mjs';
+import { readRoleReviewConfig } from '../../tools/coordination-prototype/role-review-config.mjs';
+import * as brokerModule from '../../tools/local-coordination-pilot/broker.mjs';
+import * as reviewModule from '../../tools/local-coordination-pilot/managed-review.mjs';
+import { mountDashboard } from '../fixtures/coordination/dashboard-dom.mjs';
+
+const mode = 'role-review';
+const approved = async () => true;
+const reviewerNames = { 'reviewer-a': 'Reviewer A', 'reviewer-b': 'Reviewer B' };
+const example = new URL('../../tools/coordination-prototype/role-review.example.json', import.meta.url);
+
+function config(reviewer = 'reviewer-a', change = () => {}) {
+  const value = JSON.parse(readFileSync(example, 'utf8'));
+  value.assignments.reviewer = reviewer;
+  change(value);
+  return Buffer.from(JSON.stringify(value));
+}
+
+function fresh(t, roleConfig = config()) {
+  const dir = mkdtempSync(join(tmpdir(), 'dosai-role-review-test-'));
+  const path = join(dir, 'role-review.sqlite');
+  let project;
+  function close() {
+    project?.close();
+    project = undefined;
+  }
+  t.after(() => {
+    close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(dir, 'role-review.json'), roleConfig, { mode: 0o600 });
+  assert.doesNotThrow(() => { project = openProject(path, { mode, roleConfig: readRoleReviewConfig(dir) }); });
+  return { project, close, path, roleConfig };
+}
+
+test('a config-only reviewer swap keeps the same approval, dashboard flow, and persisted result', async t => {
+  for (const [reviewer, label] of Object.entries(reviewerNames)) {
+    await t.test(reviewer, async t => {
+      const { project, close, path, roleConfig } = fresh(t, config(reviewer));
+      const approvals = [];
+      const states = new Set();
+      let observe;
+      let run;
+      const review = reviewModule.createRoleBasedFixtureReview(project, record => {
+        observe(record);
+        states.add(nodes.get('state-claude').textContent);
+      }, {
+        confirm(plan, digest) {
+          approvals.push({ plan, digest });
+          return approvals.length === 2;
+        },
+      });
+      const { nodes } = mountDashboard({ dosaiProject: {
+        async view() { return review.view(); },
+        subscribe(receive) { observe = receive; },
+        run(...args) {
+          assert.deepEqual(args, []);
+          run = review.run();
+          return run;
+        },
+        async stop() { return review.stop(); },
+      } });
+      await setImmediate();
+      assert.equal(nodes.get('name-codex').textContent, 'Lead fixture');
+      assert.equal(nodes.get('name-claude').textContent, label);
+      assert.equal(nodes.get('owner-review').textContent, label);
+      nodes.get('run').trigger('click');
+      assert.equal((await run).phase, 'idle');
+      assert.deepEqual(project.snapshot().events, []);
+      nodes.get('run').trigger('click');
+      const completed = await run;
+      assert.equal(completed.phase, 'complete');
+      assert.equal(nodes.get('done-review').checked, true);
+      assert.equal(nodes.get('note-review').textContent, 'The fixture needs an empty-input check.');
+      for (const state of ['Assigned', 'Working', 'Done']) assert.ok(states.has(state), state);
+      assert.equal(approvals[1].plan.reviewer, reviewer);
+      assert.equal(approvals[1].plan.externalCostLimitCents, 0);
+      assert.match(approvals[1].plan.configurationDigest, /^[a-f0-9]{64}$/);
+      assert.match(approvals[1].digest, /^[a-f0-9]{64}$/);
+
+      close();
+      const reopened = openProject(path, { mode, roleConfig });
+      try {
+        assert.deepEqual(reopened.snapshot().events.map(({ type, from, to }) => [type, from, to]), [
+          ['assignment', 'lead-fixture', reviewer], ['progress', reviewer, 'lead-fixture'],
+          ['result', reviewer, 'lead-fixture'],
+        ]);
+        assert.equal(reopened.snapshot().phase, 'complete');
+        assert.equal(reopened.snapshot().tasks.review.note, 'The fixture needs an empty-input check.');
+        const restored = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, {
+          confirm() { assert.fail('A completed review prompted for approval.'); },
+        });
+        assert.equal((await restored.run()).phase, 'complete');
+      } finally {
+        reopened.close();
+      }
+      const replacement = reviewer === 'reviewer-a' ? 'reviewer-b' : 'reviewer-a';
+      assert.throws(() => openProject(path, { mode, roleConfig: config(replacement) }), /scope changed/i);
+      assert.throws(() => openProject(path, { mode: 'local-mcp-review' }), /unexpected coordination database/i);
+    });
+  }
+});
+
+test('Stop from the dashboard after progress preserves progress and suppresses the result', async t => {
+  const { project, close, path, roleConfig } = fresh(t);
+  let observe;
+  const review = reviewModule.createRoleBasedFixtureReview(project, record => {
+    observe(record);
+    if (record.active && record.tasks.review.status === 'reviewing') nodes.get('stop').trigger('click');
+  }, { confirm: approved });
+  const { nodes } = mountDashboard({ dosaiProject: {
+    async view() { return review.view(); },
+    subscribe(receive) { observe = receive; },
+    run() { return review.run(); },
+    async stop() { return review.stop(); },
+  } });
+  await setImmediate();
+  assert.equal((await review.run()).phase, 'stopped');
+  assert.equal(nodes.get('session-status').textContent, 'Session stopped');
+  close();
+  const reopened = openProject(path, { mode, roleConfig });
+  try {
+    const saved = reopened.snapshot();
+    assert.equal(saved.phase, 'stopped');
+    assert.deepEqual(saved.events.map(event => event.type), ['assignment', 'progress']);
+    assert.throws(() => brokerModule.createRoleReviewBroker(reopened), /admitted synthetic project/i);
+  } finally {
+    reopened.close();
+  }
+});
+
+test('role permissions and revisions hold at the broker after a reviewer swap and Stop', t => {
+  const { project } = fresh(t, config('reviewer-b'));
+  project.start(project.snapshot().roles);
+  const broker = brokerModule.createRoleReviewBroker(project);
+  assert.throws(() => broker.bindStartup('lead-fixture'), /local fixture project/i);
+  assert.throws(() => broker.bind('reviewer-a'), /endpoint rejected/i);
+  const lead = broker.bind('lead-fixture');
+  const reviewer = broker.bind('reviewer-b');
+  assert.deepEqual(reviewer.tools().map(tool => tool.name), [
+    'dosai_read_project', 'dosai_report_review', 'dosai_complete_review',
+  ]);
+  assert.throws(() => reviewer.call('dosai_assign_review', { expectedRevision: 0 }), /tool rejected/i);
+  assert.throws(() => lead.call('dosai_report_review', { expectedRevision: 0, note: 'checking' }), /tool rejected/i);
+  assert.throws(() => lead.call('dosai_assign_review', {
+    expectedRevision: 0, actor: 'reviewer-a',
+  }), /arguments rejected/i);
+  const assignment = lead.call('dosai_assign_review', { expectedRevision: 0 });
+  assert.throws(() => reviewer.call('dosai_report_review', { expectedRevision: 0, note: 'checking' }), /update rejected/i);
+  const progress = reviewer.call('dosai_report_review', { expectedRevision: assignment.revision, note: 'checking' });
+  const stopped = broker.stop();
+  assert.throws(() => reviewer.call('dosai_complete_review', {
+    expectedRevision: progress.revision, note: 'missing_validation',
+  }), /closed|revoked/i);
+  assert.deepEqual(project.snapshot(), stopped);
+});
+
+test('profile data cannot select execution, assign the same peer twice, or select an unknown reviewer', () => {
+  for (const bytes of [
+    undefined, config('missing'),
+    config('lead-fixture'),
+    config('reviewer-a', value => { value.profiles[1].command = '/usr/bin/true'; }),
+  ]) {
+    assert.throws(() => openProject(':memory:', { mode, roleConfig: bytes }), /role review configuration/i);
+  }
+});
+
+test('the desktop configuration reader rejects shared, linked, and oversized files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dosai-role-config-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'role-review.json');
+  writeFileSync(target, config(), { mode: 0o600 });
+  chmodSync(target, 0o644);
+  assert.throws(() => readRoleReviewConfig(dir), /invalid role review configuration/i);
+  rmSync(target);
+  symlinkSync(example, target);
+  assert.throws(() => readRoleReviewConfig(dir), { code: 'ELOOP' });
+  rmSync(target);
+  writeFileSync(target, Buffer.alloc(4_097), { mode: 0o600 });
+  assert.throws(() => readRoleReviewConfig(dir), /invalid role review configuration/i);
+});
