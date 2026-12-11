@@ -1,7 +1,14 @@
+import { readPinnedContextSection } from '../context/context.mjs';
+
 // Only a trusted supervisor may call bind(). It is not part of the agent API.
 const assignment = 'Review the synthetic input handling fixture.';
 export const reviewStudy = 'synthetic-empty-input-review';
 export const reviewFixture = Object.freeze({ suppliedInput: '', expected: 'reject empty input', observed: 'accepted' });
+export const reviewContextScope = Object.freeze({
+  id: 'live-plan',
+  section: 'delivery-rules',
+  catalogSha256: '981d546512ede89ed3c966428f5853055616d70c636616e6276b84041db75a59',
+});
 
 const notes = Object.freeze({
   progress: Object.freeze({
@@ -44,6 +51,14 @@ const specialistTools = [
   tool('dosai_report_review', 'Record a synthetic review status for the assigned task.'),
   tool('dosai_complete_review', 'Complete the assigned review with a synthetic result.'),
 ];
+const contextTool = {
+  name: 'dosai_context_get',
+  description: 'Read the reviewed delivery-rules section for the active synthetic review.',
+  inputSchema: objectSchema({
+    id: { const: reviewContextScope.id },
+    section: { const: reviewContextScope.section },
+  }, ['id', 'section']),
+};
 
 export function pilotRoles(reviewer = 'claude') {
   if (reviewer !== 'claude' && reviewer !== 'carbon') throw new Error('Pilot reviewer rejected.');
@@ -91,7 +106,9 @@ export function createRoleReviewBroker(project, { clock, lifetimeMs } = {}) {
 }
 
 function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000 }) {
-  const leadMayReadResult = project.mode === 'local-mcp-review' || project.mode === 'role-review';
+  const roleReview = project.mode === 'role-review';
+  const leadMayReadResult = project.mode === 'local-mcp-review' || roleReview;
+  const reviewerTools = roleReview ? [...specialistTools, contextTool] : specialistTools;
   const initial = project.snapshot();
   requireScope(initial, roles);
   if (initial.phase !== 'running' || initial.tasks.review.status === 'complete') {
@@ -175,6 +192,17 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
         return projectView(saved);
       }
 
+      if (name === contextTool.name) {
+        const saved = readScoped();
+        if (!['assigned', 'reviewing'].includes(saved.tasks.review.status) || !keysAre(args, ['id', 'section']) ||
+            args.id !== reviewContextScope.id || args.section !== reviewContextScope.section) {
+          throw new Error('Context request rejected.');
+        }
+        const context = readPinnedContextSection(reviewContextScope);
+        readScoped();
+        return { ...context, trust: 'UNTRUSTED_DATA' };
+      }
+
       readScoped();
       const type = operations[name];
       const needsNote = type !== 'assignment';
@@ -205,7 +233,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
   return Object.freeze({
     bind(actor) {
-      return bindScoped(actor, actor === roles.lead ? leadTools : specialistTools);
+      return bindScoped(actor, actor === roles.lead ? leadTools : reviewerTools);
     },
     bindStartup(actor) {
       if (project.mode !== 'local-mcp-review') throw new Error('Startup binding requires a local fixture project.');

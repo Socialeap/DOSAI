@@ -83,6 +83,9 @@ test('a config-only reviewer swap keeps the same approval, dashboard flow, and p
       assert.equal(approvals[1].plan.reviewer, reviewer);
       assert.equal(approvals[1].plan.externalCostLimitCents, 0);
       assert.match(approvals[1].plan.configurationDigest, /^[a-f0-9]{64}$/);
+      assert.equal(approvals[1].plan.context.id, 'live-plan');
+      assert.equal(approvals[1].plan.context.section, 'delivery-rules');
+      assert.match(approvals[1].plan.context.catalogSha256, /^[a-f0-9]{64}$/);
       assert.match(approvals[1].digest, /^[a-f0-9]{64}$/);
 
       close();
@@ -145,7 +148,7 @@ test('role permissions and revisions hold at the broker after a reviewer swap an
   const lead = broker.bind('lead-fixture');
   const reviewer = broker.bind('reviewer-b');
   assert.deepEqual(reviewer.tools().map(tool => tool.name), [
-    'dosai_read_project', 'dosai_report_review', 'dosai_complete_review',
+    'dosai_read_project', 'dosai_report_review', 'dosai_complete_review', 'dosai_context_get',
   ]);
   assert.throws(() => reviewer.call('dosai_assign_review', { expectedRevision: 0 }), /tool rejected/i);
   assert.throws(() => lead.call('dosai_report_review', { expectedRevision: 0, note: 'checking' }), /tool rejected/i);
@@ -159,6 +162,49 @@ test('role permissions and revisions hold at the broker after a reviewer swap an
   assert.throws(() => reviewer.call('dosai_complete_review', {
     expectedRevision: progress.revision, note: 'missing_validation',
   }), /closed|revoked/i);
+  assert.deepEqual(project.snapshot(), stopped);
+});
+
+test('only the active assigned reviewer can read the pinned section, and Stop revokes it', t => {
+  const { project } = fresh(t, config('reviewer-b'));
+  project.start(project.snapshot().roles);
+  const broker = brokerModule.createRoleReviewBroker(project);
+  const lead = broker.bind('lead-fixture');
+  const reviewer = broker.bind('reviewer-b');
+  const lookup = 'dosai_context_get';
+  const allowed = { id: 'live-plan', section: 'delivery-rules' };
+
+  assert.throws(() => broker.bind('reviewer-a'), /endpoint rejected/i);
+  assert.ok(!lead.tools().some(tool => tool.name === lookup));
+  assert.throws(() => lead.call(lookup, allowed), /tool rejected/i);
+  assert.throws(() => reviewer.call(lookup, allowed), /context request rejected/i);
+  lead.call('dosai_assign_review', { expectedRevision: 0 });
+
+  const assigned = project.snapshot();
+  const context = reviewer.call(lookup, allowed);
+  const plan = readFileSync(new URL('../../docs/development/live-development-plan.md', import.meta.url), 'utf8');
+  assert.equal(context.id, allowed.id);
+  assert.equal(context.section, allowed.section);
+  assert.equal(context.trust, 'UNTRUSTED_DATA');
+  assert.match(context.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(context.text, plan.slice(
+    plan.indexOf('## Delivery Rules\n'), plan.indexOf('## Beta continuation references\n'),
+  ));
+  for (const args of [
+    { ...allowed, section: 'p3' },
+    { id: 'security', section: 'phase-zero' },
+    { ...allowed, id: '../SECURITY.md' },
+    { ...allowed, actor: 'reviewer-b' },
+    { ...allowed, path: 'SECURITY.md' },
+    { id: allowed.id },
+    { ...allowed, section: '*' },
+  ]) {
+    assert.throws(() => reviewer.call(lookup, args), /context request rejected/i);
+  }
+  assert.deepEqual(project.snapshot(), assigned);
+
+  const stopped = broker.stop();
+  assert.throws(() => reviewer.call(lookup, allowed), /closed|revoked/i);
   assert.deepEqual(project.snapshot(), stopped);
 });
 

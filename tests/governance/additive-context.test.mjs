@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { readPinnedContextSection } from '../../tools/context/context.mjs';
+
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const cli = 'tools/context/context.mjs';
 const catalogPath = 'docs/context/catalog.json';
@@ -108,6 +110,26 @@ test('a missing catalog source withholds lookup text and the entire pack', t => 
   rmSync(join(root, samplePath));
   rejected(invoke(root, 'get', 'sample', 'allowed'), 'SOURCE_MISSING');
   rejected(invoke(root, 'pack'), 'SOURCE_MISSING');
+});
+
+test('a pinned section fails closed when the source disappears or the catalog retargets it', t => {
+  const { root, write, entries, saveCatalog } = fixture(t);
+  const scope = {
+    id: 'sample',
+    section: 'allowed',
+    catalogSha256: createHash('sha256').update(readFileSync(join(root, catalogPath))).digest('hex'),
+  };
+  assert.ok(readPinnedContextSection(scope, root).text.startsWith('## Allowed\n'));
+
+  write(samplePath, sample + 'Unreviewed source change.\n');
+  assert.throws(() => readPinnedContextSection(scope, root), { message: 'SOURCE_STALE' });
+  rmSync(join(root, samplePath));
+  assert.throws(() => readPinnedContextSection(scope, root), { message: 'SOURCE_MISSING' });
+
+  entries[2].path = 'docs/project/replacement.md';
+  write(entries[2].path, sample);
+  saveCatalog();
+  assert.throws(() => readPinnedContextSection(scope, root), { message: 'CATALOG_STALE' });
 });
 
 test('unknown selectors and caller-supplied path arguments fail closed', t => {

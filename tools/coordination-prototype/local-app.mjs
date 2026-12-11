@@ -103,6 +103,7 @@ async function start() {
     if (roleBased) {
       const labels = project.roleReview.profileLabels;
       exchange = `${labels[plan.lead]} will assign a synthetic review to ${labels[plan.reviewer]}. `;
+      exchange += 'The assigned reviewer can read the live plan’s Delivery Rules section. ';
     }
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',

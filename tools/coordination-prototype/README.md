@@ -97,13 +97,20 @@ install -m 0600 tools/coordination-prototype/role-review.example.json "$role_rev
    through the file copy. Set `assignments.reviewer` to `reviewer-b` in that
    copy before launching, then approve the new session locally.
 
-The approval plan binds the exact configuration digest. A saved review holds
-when reopened with different configuration bytes, so its recorded attribution
-is preserved. The config accepts fixture IDs, display names, and the two role
-assignments. It has no settings for executables, provider calls, or tools.
-Both workers use the same private local fixture channels and revision checks as
-the local MCP review. All live client, spend, and native-builder gates apply
-independently.
+The approval plan binds the configuration digest and the reviewed context
+catalog digest. Once the lead assigns the task, the reviewer fetches
+`live-plan` / `delivery-rules` through `dosai_context_get` before reporting
+progress. The broker checks the assigned reviewer and returns just that
+section as untrusted text with its source digest. A changed catalog, missing
+or changed source, out-of-scope request, or stopped review withholds the text.
+Review any catalog update alongside the fixture's scope pin in
+[`broker.mjs`](../local-coordination-pilot/broker.mjs).
+
+A saved review holds when reopened with different configuration bytes, so its
+recorded attribution is preserved. The config accepts fixture IDs, display
+names, and the two role assignments. Both workers use the same private local
+fixture channels and revision checks as the local MCP review. All live client,
+spend, and native-builder gates apply independently.
 
 ### Codex → Hydrogen offline review
 
