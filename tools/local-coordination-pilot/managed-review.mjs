@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   coverageContextScope, coverageFixture, createPilotBroker, createRoleReviewBroker, pilotRoles,
-  reviewContextScope, reviewFixture, reviewStudy,
+  resumableRoleReviewTask, reviewContextScope, reviewFixture, reviewStudy,
 } from './broker.mjs';
 import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
 import { createIncludedCodexFixture } from './included-codex-launcher.mjs';
-import { runLocalMcpFixtureReview } from './local-mcp-fixture-runner.mjs';
+import { runLocalMcpFixtureResume, runLocalMcpFixtureReview } from './local-mcp-fixture-runner.mjs';
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function createManagedReview(project, publish, { confirm, execute = runManagedFixtureTurn }) {
   if (project.mode !== 'managed-review') throw new Error('Each review database requires its own fixture.');
@@ -64,12 +66,14 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   let notice;
 
   function view(saved = project.snapshot()) {
+    const resumeTask = attempt ? undefined : resumableRoleReviewTask(project, saved);
     return {
       ...saved, mode: 'managed-review', active: Boolean(attempt && !attempt.controller.signal.aborted),
       notice: saved.contextReceipts === null && saved.phase === 'idle'
         ? 'Open a fresh project folder to use context receipts.' : notice,
       ...(reviewerModel ? { reviewerModel, ...(saved.phase === 'idle' ? { roles } : {}) } : {}),
       ...(roleReview ? { profileLabels: roleReview.profileLabels } : {}),
+      ...(resumeTask ? { resumeReviewer: roles[resumeTask] } : {}),
     };
   }
 
@@ -85,12 +89,14 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   async function cycle(current) {
     const { signal } = current.controller;
     let started = false;
+    let release;
     try {
       signal.throwIfAborted();
+      release = project.claimExecution?.();
       const leadPreflight = includedLead?.preflight();
       const plan = leadPreflight ?
         Object.freeze({ ...fixturePlan, attemptId: randomUUID(), leadPreflight }) : fixturePlan;
-      const planDigest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+      const planDigest = digest(plan);
       notice = 'Awaiting local approval';
       publish(view());
       signal.throwIfAborted();
@@ -168,19 +174,86 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
         notice = 'Review blocked';
       }
     } finally {
+      finishAttempt(release);
+    }
+  }
+
+  function finishAttempt(release) {
+    try {
+      release?.();
+    } finally {
       attempt = undefined;
       publish(view());
     }
   }
 
+  async function resumeCycle(current, task, checkpoint) {
+    const { signal } = current.controller;
+    const checkpointDigest = digest(checkpoint);
+    const plan = Object.freeze({
+      version: 1, mode: 'offline-local-mcp-resume', attemptId: randomUUID(),
+      task, reviewer: roles[task], fixture: task === 'test' ? coverageFixture : reviewFixture,
+      checkpointRevision: checkpoint.revision, checkpointDigest,
+      configurationDigest: roleReview.configurationDigest, externalCostLimitCents: 0,
+      contextReceipt: Object.freeze({ ...checkpoint.contextReceipts.find(receipt => receipt.task === task) }),
+    });
+    function requireCheckpoint() {
+      const saved = project.snapshot();
+      if (resumableRoleReviewTask(project, saved) !== task || digest(saved) !== checkpointDigest) {
+        throw new Error('The review checkpoint changed.');
+      }
+    }
+    let release;
+    try {
+      signal.throwIfAborted();
+      release = project.claimExecution();
+      requireCheckpoint();
+      notice = 'Awaiting local Resume approval';
+      publish(view());
+      signal.throwIfAborted();
+      const approved = await confirm(plan, digest(plan), signal);
+      signal.throwIfAborted();
+      if (approved !== true) {
+        notice = 'Resume declined';
+        return;
+      }
+      requireCheckpoint();
+      const broker = createRoleReviewBroker(project, { lifetimeMs: 12_000, resumeTask: task });
+      current.broker = broker;
+      notice = undefined;
+      publish(view());
+      await runLocalMcpFixtureResume(broker, roles[task], task, { signal, publish: () => publish(view()) });
+      const saved = project.snapshot();
+      if (saved.phase !== 'complete' || saved.events.length !== checkpoint.events.length + 1 ||
+          digest(saved.contextReceipts) !== digest(checkpoint.contextReceipts)) {
+        throw new Error('The fixture did not finish the approved assignment.');
+      }
+    } catch {
+      if (!signal.aborted) notice = 'Resume blocked';
+    } finally {
+      finishAttempt(release);
+    }
+  }
+
+  async function startAttempt(executeAttempt) {
+    const current = { controller: new AbortController() };
+    attempt = current;
+    current.completion = Promise.resolve().then(() => executeAttempt(current));
+    await current.completion;
+    return view();
+  }
+
   async function run() {
     const saved = project.snapshot();
     if (attempt || saved.phase !== 'idle' || saved.contextReceipts === null) return view(saved);
-    const current = { controller: new AbortController() };
-    attempt = current;
-    current.completion = Promise.resolve().then(() => cycle(current));
-    await current.completion;
-    return view();
+    return startAttempt(cycle);
+  }
+
+  async function resume() {
+    const saved = project.snapshot();
+    const task = resumableRoleReviewTask(project, saved);
+    if (attempt || !task) return view(saved);
+    return startAttempt(current => resumeCycle(current, task, saved));
   }
 
   async function shutdown() {
@@ -193,5 +266,5 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     }
   }
 
-  return Object.freeze({ run, stop, view, shutdown });
+  return Object.freeze({ run, stop, view, shutdown, ...(paired ? { resume } : {}) });
 }
