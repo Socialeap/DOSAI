@@ -79,3 +79,9 @@ export async function runLocalMcpFixtureReview(broker, roles, { signal, publish,
     await Promise.allSettled(workers);
   }
 }
+
+export async function runLocalMcpFixtureResume(broker, actor, task, { signal, publish }) {
+  const sessionSignal = AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
+  await runFixture(broker, actor, task === 'test' ? 'resume-coverage' : 'resume-review', sessionSignal, publish);
+  sessionSignal.throwIfAborted();
+}

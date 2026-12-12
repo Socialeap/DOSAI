@@ -48,6 +48,129 @@ function fresh(t, roleConfig = config()) {
   return { project, close, path, roleConfig };
 }
 
+function interruptedPair(t, complete = 'review') {
+  const fixture = fresh(t, twoReviewerConfig());
+  const { project } = fixture;
+  const release = project.claimExecution();
+  project.start(project.snapshot().roles);
+  const broker = brokerModule.createRoleReviewBroker(project);
+  const lead = broker.bind('lead-fixture');
+  for (const [task, reviewer, id, section, finding] of [
+    ['review', 'reviewer-a', 'live-plan', 'delivery-rules', 'missing_validation'],
+    ['test', 'reviewer-b', 'security', 'phase-zero', 'missing_coverage'],
+  ]) {
+    const endpoint = broker.bind(reviewer);
+    const assigned = lead.call('dosai_assign_review', { task, expectedRevision: 0 });
+    endpoint.call('dosai_context_get', { id, section });
+    const progress = endpoint.call('dosai_report_review', { expectedRevision: assigned.revision, note: 'checking' });
+    if (task === complete) {
+      endpoint.call('dosai_complete_review', { expectedRevision: progress.revision, note: finding });
+    }
+  }
+  return { ...fixture, checkpoint: project.snapshot(), release };
+}
+
+test('Resume requires fresh approval and completes only the unfinished reviewer without duplicating receipts', async t => {
+  for (const [finished, unfinished, reviewer] of [
+    ['review', 'test', 'reviewer-b'], ['test', 'review', 'reviewer-a'],
+  ]) {
+    await t.test(reviewer, async t => {
+      const { close, path, roleConfig, checkpoint, release } = interruptedPair(t, finished);
+      const reopened = openProject(path, { mode, roleConfig });
+      t.after(() => reopened.close());
+      const plans = [];
+      const review = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, {
+        confirm(plan, digest) {
+          assert.deepEqual(reopened.snapshot(), checkpoint);
+          plans.push({ plan, digest });
+          return plans.length === 2;
+        },
+      });
+      assert.equal((await review.run()).resumeReviewer, reviewer);
+      assert.equal((await review.resume()).notice, 'Resume blocked');
+      assert.deepEqual(plans, []);
+      assert.deepEqual(reopened.snapshot(), checkpoint);
+      release();
+      close();
+
+      assert.equal((await review.resume()).notice, 'Resume declined');
+      assert.deepEqual(reopened.snapshot(), checkpoint);
+      const completed = await review.resume();
+      assert.equal(completed.phase, 'complete', completed.notice);
+      assert.equal(completed.tasks[unfinished].status, 'complete');
+      assert.deepEqual(completed.tasks[finished], checkpoint.tasks[finished]);
+      assert.deepEqual(completed.contextReceipts, checkpoint.contextReceipts);
+      assert.deepEqual(completed.events.slice(0, -1), checkpoint.events);
+      assert.equal(completed.events.length, checkpoint.events.length + 1);
+      assert.equal(completed.events.at(-1).from, reviewer);
+      assert.equal(completed.events.at(-1).task, unfinished);
+      assert.equal(completed.events.at(-1).type, 'result');
+      for (const { plan, digest } of plans) {
+        assert.equal(plan.mode, 'offline-local-mcp-resume');
+        assert.equal(plan.task, unfinished);
+        assert.equal(plan.reviewer, reviewer);
+        assert.equal(plan.checkpointRevision, checkpoint.revision);
+        assert.match(plan.checkpointDigest, /^[a-f0-9]{64}$/);
+        assert.match(digest, /^[a-f0-9]{64}$/);
+      }
+      assert.notEqual(plans[0].digest, plans[1].digest);
+      assert.equal((await review.resume()).phase, 'complete');
+      assert.equal(plans.length, 2);
+      const restored = openProject(path, { mode, roleConfig });
+      try {
+        assert.deepEqual(restored.snapshot(), reopened.snapshot());
+      } finally {
+        restored.close();
+      }
+    });
+  }
+});
+
+test('Resume broker exposes only the unfinished reviewer and rejects replayed progress', t => {
+  const { project } = interruptedPair(t);
+  const broker = brokerModule.createRoleReviewBroker(project, { resumeTask: 'test' });
+  assert.throws(() => broker.bind('lead-fixture'), /resume endpoint rejected/i);
+  assert.throws(() => broker.bind('reviewer-a'), /resume endpoint rejected/i);
+  const reviewer = broker.bind('reviewer-b');
+  assert.deepEqual(reviewer.tools().map(tool => tool.name), [
+    'dosai_read_project', 'dosai_complete_review', 'dosai_context_get',
+  ]);
+  assert.throws(() => reviewer.call('dosai_report_review', { expectedRevision: 4, note: 'checking' }), /tool rejected/i);
+});
+
+test('a Stop from another window invalidates a pending Resume approval', async t => {
+  const { project, path, roleConfig, release, checkpoint } = interruptedPair(t);
+  release();
+  const observer = openProject(path, { mode, roleConfig });
+  t.after(() => observer.close());
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, {
+    async confirm() {
+      observer.stop();
+      return true;
+    },
+  });
+  const stopped = await review.resume();
+  assert.equal(stopped.phase, 'stopped');
+  assert.deepEqual(stopped.events, checkpoint.events);
+  assert.deepEqual(stopped.contextReceipts, checkpoint.contextReceipts);
+});
+
+test('earlier two-reviewer projects retain their checkpoint without becoming eligible for Resume', async t => {
+  const { path, roleConfig, checkpoint, close } = interruptedPair(t);
+  close();
+  const legacy = new DatabaseSync(path);
+  legacy.exec('PRAGMA user_version=2;');
+  legacy.close();
+  const reopened = openProject(path, { mode, roleConfig });
+  t.after(() => reopened.close());
+  const review = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, {
+    confirm() { assert.fail('An earlier project must not prompt for Resume.'); },
+  });
+  assert.equal(review.view().resumeReviewer, undefined);
+  assert.equal((await review.resume()).phase, 'running');
+  assert.deepEqual(reopened.snapshot(), checkpoint);
+});
+
 test('a config-only reviewer swap keeps the same approval, dashboard flow, and persisted result', async t => {
   for (const [reviewer, label] of Object.entries(reviewerNames)) {
     await t.test(reviewer, async t => {

@@ -139,6 +139,20 @@ reviewers report to the same lead over separate private process channels.
 directory to read both receipts. The version 2 fixture has its own local
 database identity and schema.
 
+#### Resume an interrupted two-reviewer session
+
+In a fresh two-reviewer project started with this version, Resume appears
+after an interruption when one review is complete, the other has reported
+progress, and both context receipts are saved. Select **Resume review** and
+approve the named reviewer and update in the local dialog. A declined
+approval leaves the checkpoint available for another decision.
+
+The resumed process reads its original scoped section and appends its result.
+The earlier result, assignments, progress, and both receipts stay in place.
+Only one window can claim the fixture for execution. **Stop** closes the
+review permanently. Earlier two-reviewer projects retain their original
+view-and-Stop behavior.
+
 A saved review holds when reopened with different configuration bytes, so its
 recorded attribution is preserved. The config accepts fixture IDs, display
 names, and the two role assignments. Both workers use the same private local

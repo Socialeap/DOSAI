@@ -12,7 +12,8 @@ import {
 } from '../local-coordination-pilot/managed-review.mjs';
 
 const channels = {
-  view: 'coordination:view', run: 'coordination:run', stop: 'coordination:stop', update: 'coordination:update',
+  view: 'coordination:view', run: 'coordination:run', resume: 'coordination:resume',
+  stop: 'coordination:stop', update: 'coordination:update',
 };
 const directory = fileURLToPath(new URL('.', import.meta.url));
 const page = new URL('index.html', import.meta.url);
@@ -99,6 +100,18 @@ async function start() {
     }
   }
   async function confirm(plan, digest, signal) {
+    if (roleBased && plan.mode === 'offline-local-mcp-resume') {
+      const label = project.roleReview.profileLabels[plan.reviewer];
+      const receipt = plan.contextReceipt;
+      const decision = await dialog.showMessageBox(window, {
+        type: 'question', title: 'Approve DOSAI Resume',
+        message: 'Resume this offline review?',
+        detail: `Resume ${label} at update ${plan.checkpointRevision} with ${receipt.id}#${receipt.section}. ` +
+          'The completed result and both receipts stay saved. This costs $0.\n\nPlan ' + digest.slice(0, 12),
+        buttons: ['Cancel', 'Resume review'], defaultId: 0, cancelId: 0, signal,
+      });
+      return decision.response === 1;
+    }
     const reviewer = hydrogen ? 'Antigravity Hydrogen' : 'Claude Code';
     let exchange = localMcp ? 'Two separate local fixture processes will share the synthetic checklist. ' :
       `GPT Codex and ${reviewer} stand-ins will exchange a synthetic review in this project. `;
@@ -151,6 +164,7 @@ async function start() {
   }
   handle(channels.view, 0, controller.view);
   handle(channels.run, managed ? 0 : 1, controller.run);
+  if (controller.resume) handle(channels.resume, 0, controller.resume);
   handle(channels.stop, 0, controller.stop);
   await window.loadFile(fileURLToPath(page));
   if (!managed) {

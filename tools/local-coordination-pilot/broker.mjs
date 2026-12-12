@@ -127,21 +127,43 @@ export function createPilotBroker(project, { clock, lifetimeMs, reviewer } = {})
   return createFixtureBroker(project, roles, { clock, lifetimeMs });
 }
 
-export function createRoleReviewBroker(project, { clock, lifetimeMs } = {}) {
+export function resumableRoleReviewTask(project, saved) {
+  const roles = project.roleReview?.roles;
+  if (!roles?.test || !project.claimExecution || saved.phase !== 'running' ||
+      saved.events.length !== 5 || saved.contextReceipts?.length !== 2) return undefined;
+  const taskIds = ['review', 'test'];
+  if (!taskIds.every(task => saved.contextReceipts.some(receipt => receipt.task === task &&
+      receipt.reviewer === roles[task] && receipt.id === fixtures[task].context.id &&
+      receipt.section === fixtures[task].context.section &&
+      receipt.catalogSha256 === fixtures[task].context.catalogSha256))) return undefined;
+  try {
+    requireScope(saved, roles, taskIds);
+  } catch {
+    return undefined;
+  }
+  if (saved.tasks.review.status === 'complete' && saved.tasks.test.status === 'reviewing') return 'test';
+  if (saved.tasks.test.status === 'complete' && saved.tasks.review.status === 'reviewing') return 'review';
+  return undefined;
+}
+
+export function createRoleReviewBroker(project, { clock, lifetimeMs, resumeTask } = {}) {
   if (project.mode !== 'role-review' || !project.roleReview) {
     throw new Error('A dedicated role review project is required.');
   }
-  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs });
+  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs, resumeTask });
 }
 
-function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000 }) {
+function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000, resumeTask }) {
   const roleReview = project.mode === 'role-review';
   const paired = roleReview && roles.test !== undefined;
   const leadMayReadResult = project.mode === 'local-mcp-review' || roleReview;
   const taskIds = paired ? ['review', 'test'] : ['review'];
   const initial = project.snapshot();
   requireScope(initial, roles, taskIds);
-  if (initial.phase !== 'running' || initial.tasks.review.status === 'complete') {
+  const eligible = resumeTask === undefined
+    ? initial.phase === 'running' && initial.tasks.review.status !== 'complete'
+    : resumeTask === resumableRoleReviewTask(project, initial);
+  if (!eligible) {
     throw new Error('An admitted synthetic project is required.');
   }
   if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 600_000) {
@@ -276,6 +298,11 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
   return Object.freeze({
     bind(actor) {
+      if (resumeTask !== undefined) {
+        if (actor !== roles[resumeTask]) throw new Error('Resume endpoint rejected.');
+        const catalog = specialistTools(fixtures[resumeTask], true).filter(entry => entry.name !== 'dosai_report_review');
+        return bindScoped(actor, catalog, resumeTask);
+      }
       if (actor === roles.lead) return bindScoped(actor, leadTools(paired));
       const task = paired && actor === roles.test ? 'test' : 'review';
       return bindScoped(actor, specialistTools(fixtures[task], roleReview), task);

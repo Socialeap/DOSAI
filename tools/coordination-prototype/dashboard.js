@@ -143,11 +143,15 @@
       byId('mode').textContent = saved.profileLabels
         ? (saved.tasks.test ? 'Offline two-reviewer session' : 'Offline role-based review') :
         saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
-      run.textContent = 'Run review';
-      run.disabled = saved.active || saved.phase !== 'idle' || saved.contextReceipts === null;
+      run.textContent = saved.resumeReviewer ? 'Resume review' : 'Run review';
+      run.disabled = saved.active || (!saved.resumeReviewer && saved.phase !== 'idle') || saved.contextReceipts === null;
       stop.disabled = !saved.active && saved.phase !== 'running';
       if (saved.notice) status.textContent = saved.notice;
-      else if (saved.phase === 'running' && !saved.active) status.textContent = 'Review interrupted. Stop to close.';
+      else if (saved.phase === 'running' && !saved.active) {
+        status.textContent = saved.resumeReviewer
+          ? 'Review interrupted. Resume ' + agentLabel(saved.resumeReviewer) + ' or Stop.'
+          : 'Review interrupted. Stop to close.';
+      }
       else if (saved.phase === 'complete') status.textContent = 'Review received and saved';
     } else {
       run.textContent = saved.phase === 'running' && !saved.active ? 'Resume demo' : 'Run demo';
@@ -172,7 +176,7 @@
   run.addEventListener('click', () => {
     if (project) {
       run.disabled = true;
-      const operation = managed ? project.run() : project.run(roles);
+      const operation = savedProject?.resumeReviewer ? project.resume() : managed ? project.run() : project.run(roles);
       void operation.then(renderProject).catch(projectError);
       return;
     }

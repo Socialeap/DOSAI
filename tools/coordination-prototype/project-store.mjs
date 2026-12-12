@@ -1,3 +1,4 @@
+import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { parseRoleReviewConfig } from './role-review-config.mjs';
 import './session.js';
@@ -41,7 +42,8 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   const scopeColumn = roleReview ? 'configuration_digest' : 'tester';
   const defaultTeam = roleReview?.roles ?? defaultRoles;
   const db = new DatabaseSync(path);
-  let receiptVersion;
+  let schemaVersion;
+  let execution;
 
   function identified() {
     const version = db.prepare('PRAGMA application_id').get().application_id;
@@ -79,12 +81,12 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           reviewer TEXT NOT NULL, document_id TEXT NOT NULL, section TEXT NOT NULL,
           source_sha256 TEXT NOT NULL, catalog_sha256 TEXT NOT NULL
         ) STRICT;
-        PRAGMA user_version=${paired ? 2 : 1};`);
+        PRAGMA user_version=${paired ? 3 : 1};`);
       }
     });
     if (roleReview) {
-      receiptVersion = db.prepare('PRAGMA user_version').get().user_version;
-      if (!(paired ? [2] : [0, 1]).includes(receiptVersion)) throw new Error('Unknown role review schema.');
+      schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
+      if (!(paired ? [2, 3] : [0, 1]).includes(schemaVersion)) throw new Error('Unknown role review schema.');
       snapshot();
     }
   } catch (error) {
@@ -150,7 +152,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   }
 
   function readContextReceipts(events, roles) {
-    if (receiptVersion === 0) return null;
+    if (schemaVersion === 0) return null;
     const rows = db.prepare(`SELECT ${receiptKey} AS slot, reviewer, document_id AS id, section,
         source_sha256 AS sourceSha256, catalog_sha256 AS catalogSha256 FROM context_read_receipt LIMIT ?`)
       .all(taskIds.length + 1);
@@ -165,7 +167,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         throw new Error('Invalid saved context receipt.');
       }
       return {
-        version: receiptVersion, ...receipt, assignmentSequence: assignment.sequence,
+        version: paired ? 2 : 1, ...receipt, assignmentSequence: assignment.sequence,
         ...(paired ? { task } : {}),
       };
     }).sort((a, b) => a.assignmentSequence - b.assignmentSequence);
@@ -177,7 +179,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   function start(roles) {
     if (!rolesAllowed(roles)) throw new Error('Invalid team.');
-    if (receiptVersion === 0) throw new Error('Start a new role review in a fresh project folder.');
+    if (schemaVersion === 0) throw new Error('Start a new role review in a fresh project folder.');
     return transaction('BEGIN IMMEDIATE', () => {
       if (read().phase !== 'idle') throw new Error('Project already has a team.');
       db.prepare(`INSERT INTO team (id, lead, reviewer, ${scopeColumn}) VALUES (1, ?, ?, ?)`)
@@ -213,7 +215,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     }
     function recordContextRead({ task = 'review', id, section, sourceSha256, catalogSha256 }) {
       const context = { id, section, sourceSha256, catalogSha256 };
-      if (!receiptVersion || !taskIds.includes(task) || !validContext(context)) throw new Error('Context receipt rejected.');
+      if (!schemaVersion || !taskIds.includes(task) || !validContext(context)) throw new Error('Context receipt rejected.');
       transaction('BEGIN IMMEDIATE', () => {
         const current = read();
         if (current.phase !== 'running' || actor !== current.roles[task] ||
@@ -243,8 +245,45 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     });
   }
 
+  function claimExecution() {
+    if (execution) throw new Error('Review execution is already claimed.');
+    const lockPath = path === ':memory:' ? path : realpathSync(path) + '.execution-lock';
+    if (lockPath !== ':memory:') {
+      try {
+        closeSync(openSync(lockPath, 'wx', 0o600));
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      const info = lstatSync(lockPath);
+      if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+        throw new Error('Invalid review execution lock.');
+      }
+    }
+    // Hold a writer lock on a separate database so checklist commits stay durable.
+    // SQLite releases this lock when the owning process exits unexpectedly.
+    const guard = new DatabaseSync(lockPath);
+    try {
+      guard.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');
+    } catch (error) {
+      guard.close();
+      throw error;
+    }
+    execution = guard;
+    return () => {
+      if (execution !== guard) return;
+      execution = undefined;
+      guard.close();
+    };
+  }
+
   return Object.freeze({
-    mode, ...(roleReview ? { roleReview } : {}), snapshot, start, forActor, stop, close: () => db.close(),
+    mode, ...(roleReview ? { roleReview } : {}), ...(schemaVersion === 3 ? { claimExecution } : {}),
+    snapshot, start, forActor, stop,
+    close() {
+      execution?.close();
+      execution = undefined;
+      db.close();
+    },
   });
 }
 

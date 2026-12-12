@@ -52,9 +52,10 @@ try {
       assert.equal((await waitFor('complete', args)).note, expected);
     }
   } else {
-    assert.ok(['specialist', 'scoped-specialist', 'coverage-specialist'].includes(role));
-    const coverage = role === 'coverage-specialist';
-    const assigned = await waitFor('assigned');
+    assert.ok(['specialist', 'scoped-specialist', 'coverage-specialist', 'resume-coverage', 'resume-review'].includes(role));
+    const resuming = role === 'resume-coverage' || role === 'resume-review';
+    const coverage = role === 'coverage-specialist' || role === 'resume-coverage';
+    const saved = await waitFor(resuming ? 'reviewing' : 'assigned');
     if (role !== 'specialist') {
       const { result } = await request('tools/list');
       const lookup = result.tools.find(tool => tool.name === 'dosai_context_get');
@@ -66,7 +67,8 @@ try {
       assert.equal(context.trust, 'UNTRUSTED_DATA');
       assert.match(context.text, coverage ? /^## Phase 0 Boundary / : /^## Delivery Rules\n/);
     }
-    const progress = await invoke('dosai_report_review', { expectedRevision: assigned.revision, note: 'checking' });
+    const progress = resuming ? saved :
+      await invoke('dosai_report_review', { expectedRevision: saved.revision, note: 'checking' });
     await invoke('dosai_complete_review', {
       expectedRevision: progress.revision, note: coverage ? 'missing_coverage' : 'missing_validation',
     });
