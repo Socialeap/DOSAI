@@ -84,6 +84,42 @@ hash or status merely to make the check pass.
    acceptance separate from merge, packaging, signing, installation, and runtime
    activation. No public production release is implied.
 
+## Tagged dashboard release QA
+
+Run this check on Apple silicon before delivering the offline tagged dashboard.
+Use pinned Node and pnpm with the repository's installed dependencies. Packaging
+and native QA use separate Mac workload preflights.
+
+```sh
+"$HOME/.local/bin/codex-heavy" pnpm run package:qa:tagged-dashboard
+```
+
+Copy the printed **Bundle** path into the second command. The audit checks the
+arm64 bundle, signature, ASAR integrity, and packaged source before opening it.
+
+```sh
+"$HOME/.local/bin/codex-heavy" pnpm run audit:release:tagged-dashboard "/absolute/path/to/DOSAI Tagged Dashboard QA.app"
+```
+
+1. Click **Run rehearsal**, verify the dialog names the tagged fixture and $0,
+   and click **Cancel**. Wait for the audit to confirm that both journals are empty.
+2. Click **Run rehearsal** again and click **Start rehearsal**. When the saved
+   result appears and DOSAI is watching for a late update, click **Stop**.
+3. Wait for the audit to confirm that the valid delayed reply left both journals
+   unchanged, then quit. It relaunches the same disposable profile. Verify
+   **Stopped**, four receipts, and **2 batches, 6 rows, 5 unique IDs, duplicate
+   F-202**, then quit again.
+4. Require the PASS receipt with the ASAR digest, one approval, the late
+   readback, and unchanged journal state after relaunch. Retain it as local
+   release QA evidence.
+
+The normal Node suite also exercises the tagged relay, including stale A-001
+rejection and Stop before and after a verified result. The native fixture uses
+Electron's sandbox and an offline session with an exact asset allowlist. The
+separate QA bundle contains synthetic data and uses a fresh temporary profile.
+Provider execution, billing, Gmail, the live ledger, and the private-beta and
+native-builder gates remain independently governed.
+
 ## Known limitations and handoffs
 
 - Local typed fixtures and source tests do not prove real agent connectivity,

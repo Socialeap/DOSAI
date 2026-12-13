@@ -1,0 +1,68 @@
+import { closeSync, constants, lstatSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const MAX_STATE_BYTES = 65_536;
+
+export function privateDirectory(path) {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new Error('PRIVATE_DIRECTORY_REQUIRED');
+  }
+}
+
+export function openJournal(file) {
+  privateDirectory(dirname(file));
+  try {
+    closeSync(openSync(file, constants.O_WRONLY | constants.O_CREAT |
+      constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const info = lstatSync(file);
+  if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
+    throw new Error('PRIVATE_JOURNAL_REQUIRED');
+  }
+
+  const db = new DatabaseSync(file, { allowExtension: false });
+  try {
+    db.exec(`
+      PRAGMA trusted_schema=OFF;
+      PRAGMA journal_mode=DELETE;
+      PRAGMA synchronous=EXTRA;
+      PRAGMA fullfsync=ON;
+      CREATE TABLE IF NOT EXISTS checkpoints (
+        revision INTEGER PRIMARY KEY,
+        snapshot TEXT NOT NULL CHECK(length(snapshot) <= 65536)
+      ) STRICT;
+    `);
+    const latest = db.prepare('SELECT revision, snapshot FROM checkpoints ORDER BY revision DESC LIMIT 1');
+    const append = db.prepare(`
+      INSERT INTO checkpoints (revision, snapshot)
+      SELECT ?, ? WHERE COALESCE((SELECT MAX(revision) FROM checkpoints), 0) = ?
+    `);
+    return Object.freeze({
+      read() {
+        const record = latest.get();
+        return record ? { revision: record.revision, state: JSON.parse(record.snapshot) }
+          : { revision: 0, state: null };
+      },
+      append(previous, state) {
+        const bytes = JSON.stringify(state);
+        if (Buffer.byteLength(bytes) > MAX_STATE_BYTES) throw new Error('JOURNAL_LIMIT');
+        const revision = previous + 1;
+        if (append.run(revision, bytes, previous).changes !== 1) throw new Error('STALE_CHECKPOINT');
+        return { revision, state };
+      },
+      close: () => db.close(),
+    });
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
