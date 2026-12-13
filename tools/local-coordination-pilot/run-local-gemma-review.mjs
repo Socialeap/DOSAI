@@ -167,7 +167,10 @@ async function run() {
       ...options, timeout: 30_000,
     });
     await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', gemmaPlanSha256], options);
-    const version = await exec(sandbox, ['-f', profile, runner, ...plan.arguments, '--version'], options);
+    // Parsing device options can enumerate backends even when --version exits before model load.
+    const version = await exec(sandbox, ['-f', profile, runner, ...plan.arguments, '--version'], {
+      ...options, timeout: 20_000,
+    }).catch(() => { throw new Error('The Gemma runner version probe did not finish successfully.'); });
     if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
       throw new Error('Unexpected standalone runner version.');
     }
