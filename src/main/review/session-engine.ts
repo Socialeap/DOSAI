@@ -4,6 +4,7 @@ import {
   type ReviewPlan, type ReviewReceipt, type ReviewReport, type ReviewSession, type ReviewSnapshot,
   type ReviewStatus, type ReviewVerdict, type SavedReviewResult,
 } from '../../contracts/review-session.ts';
+import { readReviewReports } from './report-intake.ts';
 
 const APPROVAL_MS = 5 * 60 * 1000;
 const COMMIT = /^(?!0{40}$)[0-9a-f]{40}$/;
@@ -19,6 +20,7 @@ type Session = {
   reports: ReviewReport[];
   events: ReviewEvent[];
   resultRevision: number;
+  importingReports?: boolean;
   stopSaved?: boolean;
   stopSaveFailure?: ReviewSession['stopSaveFailure'];
 };
@@ -199,10 +201,44 @@ export class ReviewSessionEngine {
     return this.snapshot(session);
   }
 
+  async importReports(input: unknown, select: () => Promise<string | null>): Promise<ReviewSession> {
+    const ref = fields(input, ['sessionId', 'planSha256']);
+    const session = this.requireSession(ref);
+    this.requireEmptyApprovedReview(session);
+    if (session.importingReports) throw new Error('A report file is already being selected.');
+
+    session.importingReports = true;
+    try {
+      const path = await select();
+      this.requireSession(ref);
+      if (path === null) return this.snapshot(session);
+      this.requireEmptyApprovedReview(session);
+      const { patchSha256, reports } = await readReviewReports(path);
+      this.requireSession(ref);
+      this.requireEmptyApprovedReview(session);
+      if (patchSha256 !== session.plan.config.patchSha256) {
+        throw new Error('The report file does not match the approved patch.');
+      }
+      return this.recordReports(session, reports.map((report) => this.admitReport(session, report)));
+    } finally {
+      session.importingReports = false;
+    }
+  }
+
   async recordReport(input: unknown): Promise<ReviewSession> {
     const report = fields(input, ['sessionId', 'planSha256', 'lane', 'handoffId', 'candidateSha', 'verdict', 'findings']);
     const session = this.requireSession(report);
-    const { lane, handoffId, candidateSha, verdict, findings } = report;
+    return this.recordReports(session, [this.admitReport(session, report)]);
+  }
+
+  private requireEmptyApprovedReview(session: Session): void {
+    if (session.status !== 'active' || session.reports.length !== 0) {
+      throw new Error('Import requires an approved review with both reports outstanding.');
+    }
+  }
+
+  private admitReport(session: Session, { lane, handoffId, candidateSha, verdict, findings }:
+    Record<string, unknown>): ReviewReport {
     if (candidateSha !== session.plan.config.head) {
       throw new Error('This report does not match the pinned candidate commit.');
     }
@@ -217,11 +253,16 @@ export class ReviewSessionEngine {
       throw new Error('This report does not match an outstanding approved handoff.');
     }
 
-    const accepted = Object.freeze({ lane, handoffId, verdict, findings, provenance: 'OPERATOR_RECORDED_UNVERIFIED' });
-    const complete = session.reports.length + 1 === REVIEW_LANES.length;
-    this.saveResult(session, complete ? 'complete' : 'interrupted', [...session.reports, accepted]);
-    session.reports.push(accepted);
-    this.append(session, 'report-recorded', lane);
+    return Object.freeze({ lane, handoffId, verdict, findings, provenance: 'OPERATOR_RECORDED_UNVERIFIED' });
+  }
+
+  private recordReports(session: Session, reports: readonly ReviewReport[]): Promise<ReviewSession> {
+    const complete = session.reports.length + reports.length === REVIEW_LANES.length;
+    this.saveResult(session, complete ? 'complete' : 'interrupted', [...session.reports, ...reports]);
+    for (const report of reports) {
+      session.reports.push(report);
+      this.append(session, 'report-recorded', report.lane);
+    }
     if (complete) {
       session.status = 'complete';
       session.handoffs = [];

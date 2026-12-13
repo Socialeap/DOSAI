@@ -1,0 +1,31 @@
+# Import two local review reports
+
+Prepare the review in DOSAI and approve the exact patch and assignments in the
+native dialog. Each handoff shows the ID that its reviewer must return. Keep the
+IDs and report file local.
+
+Create one plain text file ending in `.dosai-review`. It contains exactly five
+lines. Separate each field with a literal tab and replace the placeholder values
+with the approved candidate SHA, patch digest and matching handoff IDs.
+
+```text
+DOSAI-REVIEW-REPORTS/1
+candidate	<CANDIDATE_COMMIT_SHA>
+patch-sha256	<PATCH_SHA_256>
+correctness	<CORRECTNESS_HANDOFF_ID>	No findings	0
+test-coverage	<TEST_COVERAGE_HANDOFF_ID>	Incomplete	2
+```
+
+Use the exact verdict `No findings`, `Findings`, or `Incomplete` and a whole
+number from 0 through 99. `No findings` requires 0. `Findings` requires a
+positive count. Include only the fields above. The file may be up to 1,024 bytes.
+
+While both reports are outstanding, click **Import both reports** and select the
+file in the native picker. DOSAI checks both records against the active approved
+review before recording either. The saved outcomes are marked **Operator
+recorded**. Use **Stop review**, then quit and reopen DOSAI to see the read-only
+results. The file stays where you selected it. You can remove it after intake if
+you no longer need it. DOSAI restores the review from its local result store.
+
+For a review with one result recorded already, use the existing form for the
+remaining report. Each new review issues fresh handoff IDs.

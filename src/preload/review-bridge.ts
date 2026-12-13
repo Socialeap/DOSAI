@@ -20,6 +20,7 @@ export function createReviewBridge(): ReviewBridge {
     prepare: (...args: unknown[]) => invoke<ReviewSession>('prepare', 1, args),
     requestApproval: (...args: unknown[]) => invoke<ReviewSession>('requestApproval', 1, args),
     recordReport: (...args: unknown[]) => invoke<ReviewSession>('recordReport', 1, args),
+    importReports: (...args: unknown[]) => invoke<ReviewSession>('importReports', 1, args),
     stop: (...args: unknown[]) => invoke<ReviewSession>('stop', 1, args),
   });
 }

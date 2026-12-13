@@ -11,6 +11,7 @@ export const REVIEW_IPC = Object.freeze({
   prepare: 'dosai:review:prepare',
   requestApproval: 'dosai:review:request-approval',
   recordReport: 'dosai:review:record-report',
+  importReports: 'dosai:review:import-reports',
   stop: 'dosai:review:stop',
 } as const);
 

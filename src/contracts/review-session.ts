@@ -106,5 +106,6 @@ export interface ReviewBridge {
   prepare(config: ReviewConfig): Promise<ReviewSession>;
   requestApproval(ref: ReviewSessionRef): Promise<ReviewSession>;
   recordReport(report: ReviewReportInput): Promise<ReviewSession>;
+  importReports(ref: ReviewSessionRef): Promise<ReviewSession>;
   stop(ref: ReviewSessionRef): Promise<ReviewSession>;
 }
