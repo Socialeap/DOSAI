@@ -244,6 +244,12 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
               : active
                 ? 'Share each handoff with its assigned reviewer in a separate chat. Record the verdict and count here.'
                 : 'Handoffs are available after approval in the native macOS dialog.'}</p>
+            {active && session && session.reports.length === 0 && (
+              <button type="button" disabled={busy}
+                onClick={() => void run(() => window.dosai.review.importReports(refFor(session.plan)))}>
+                Import both reports
+              </button>
+            )}
             {REVIEW_LANES.map((lane) => {
               const handoff = session?.handoffs.find((item) => item.lane === lane);
               const report = (session?.reports ?? restored?.reports)?.find((item) => item.lane === lane);

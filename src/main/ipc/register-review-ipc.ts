@@ -32,6 +32,21 @@ async function confirmReview(window: BrowserWindow, plan: ReviewPlan): Promise<b
   return !window.isDestroyed() && response === 1;
 }
 
+async function selectReportFile(window: BrowserWindow): Promise<string | null> {
+  if (window.isDestroyed() || !window.isFocused() || !window.isVisible()) {
+    throw new Error('Report import requires the focused DOSAI window.');
+  }
+  const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+    title: 'Import both DOSAI reports',
+    buttonLabel: 'Import reports',
+    properties: ['openFile', 'noResolveAliases'],
+    filters: [{ name: 'DOSAI review reports', extensions: ['dosai-review'] }],
+  });
+  if (canceled) return null;
+  if (filePaths.length !== 1 || window.isDestroyed()) throw new Error('Select one DOSAI review report file.');
+  return filePaths[0] ?? null;
+}
+
 type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) => Promise<ReviewSnapshot | null>;
 
 export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultStore): void {
@@ -73,5 +88,7 @@ export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultSto
   handle(REVIEW_IPC.requestApproval, 1, (engine, owner, input) =>
     engine.requestApproval(input, (plan) => confirmReview(owner, plan)));
   handle(REVIEW_IPC.recordReport, 1, (engine, _owner, input) => engine.recordReport(input));
+  handle(REVIEW_IPC.importReports, 1, (engine, owner, input) =>
+    engine.importReports(input, () => selectReportFile(owner)));
   handle(REVIEW_IPC.stop, 1, (engine, _owner, input) => engine.stop(input));
 }

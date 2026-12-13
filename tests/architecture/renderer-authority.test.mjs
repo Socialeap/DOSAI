@@ -18,13 +18,16 @@ const successor = JSON.parse(
 const taggedHandoff = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v3.json'), 'utf8'),
 );
+const reviewIntake = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v4.json'), 'utf8'),
+);
 const policy = {
   ...baseline,
   typed_bridge: {
     ...baseline.typed_bridge,
     allowed_calls: [
       ...baseline.typed_bridge.allowed_calls, ...successor.additional_allowed_calls,
-      ...taggedHandoff.additional_allowed_calls,
+      ...taggedHandoff.additional_allowed_calls, ...reviewIntake.additional_allowed_calls,
     ],
   },
 };
@@ -84,6 +87,15 @@ test('the offline tagged handoff adds only four zero-argument methods', () => {
   });
 });
 
+test('offline report intake adds only the typed review reference call', () => {
+  assert.deepEqual(reviewIntake, {
+    schema_version: 4,
+    supersedes: 'docs/architecture/renderer-authority-policy-v3.json',
+    accepted_adr: baseline.accepted_adr,
+    additional_allowed_calls: [{ path: 'window.dosai.review.importReports', argument_count: 1 }],
+  });
+});
+
 test('malicious renderer fixtures fail in every forbidden authority category', () => {
   const fixtures = [
     ['raw_process', 'process.env.HOME'],
@@ -131,6 +143,7 @@ test('typed bridge rejects aliasing, computed access, unknown methods, and argum
     'window.dosai.runtime.unknown()',
     'window.dosai.review.approve({ granted: true })',
     'window.dosai.review.requestApproval(ref, true)',
+    'window.dosai.review.importReports(ref, path)',
     'window.dosai.review.getSession(extra)',
     'const request = window.dosai.review.requestApproval',
     'window.dosai.review[operation](input)',

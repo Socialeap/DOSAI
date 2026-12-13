@@ -21,7 +21,7 @@ const hooks = registerHooks({
 const { registerReviewIpc } = await import('../../src/main/ipc/register-review-ipc.ts');
 const { createReviewBridge } = await import(preloadEntry.href);
 hooks.deregister();
-const { browserWindows, confirmation, handlers, renderer } = await import(electronFixture);
+const { browserWindows, confirmation, fileSelection, handlers, renderer } = await import(electronFixture);
 
 function makeWindow(url = 'dosai://app/') {
   const frame = { url };
@@ -45,7 +45,7 @@ registerReviewIpc(true);
 test('review IPC rejects unknown frames, extra arguments and cross-window plans', async () => {
   assert.deepEqual([...handlers.keys()], [
     'dosai:review:get-session', 'dosai:review:prepare', 'dosai:review:request-approval',
-    'dosai:review:record-report', 'dosai:review:stop',
+    'dosai:review:record-report', 'dosai:review:import-reports', 'dosai:review:stop',
   ]);
   const trusted = makeWindow();
   const another = makeWindow();
@@ -92,6 +92,34 @@ test('actual IPC approval route requires a focused local window and the affirmat
   assert.equal(active.handoffs.length, 2);
   window.emit('closed');
   assert.equal(await invoke('getSession', event), null);
+});
+
+test('only an approved, focused review can open the single-file chooser', async t => {
+  const { event, window } = makeWindow();
+  const previousSelection = fileSelection.respond;
+  const previousConfirmation = confirmation.respond;
+  t.after(() => {
+    fileSelection.respond = previousSelection;
+    confirmation.respond = previousConfirmation;
+  });
+  const pending = await invoke('prepare', event, DOSAI_REVIEW_SAMPLE);
+  fileSelection.respond = () => assert.fail('Unapproved request opened a file picker');
+  await assert.rejects(invoke('importReports', event, sessionRef(pending)), /approved review/);
+  await assert.rejects(invoke('importReports', event, { ...sessionRef(pending), path: '/tmp/report' }), /Invalid/);
+  assert.throws(() => invoke('importReports', { ...event, senderFrame: null }, sessionRef(pending)), /untrusted/);
+  confirmation.respond = () => ({ response: 1 });
+  const active = await invoke('requestApproval', event, sessionRef(pending));
+  window.focused = false;
+  await assert.rejects(invoke('importReports', event, sessionRef(active)), /focused DOSAI/);
+  window.focused = true;
+
+  fileSelection.respond = (owner, options) => {
+    assert.equal(owner, window);
+    assert.deepEqual(options.properties, ['openFile', 'noResolveAliases']);
+    assert.deepEqual(options.filters[0].extensions, ['dosai-review']);
+    return { canceled: true, filePaths: [] };
+  };
+  assert.deepEqual(await invoke('importReports', event, sessionRef(active)), active);
 });
 
 test('renderer loss invalidates a native approval dialog still in flight', async () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -30,6 +30,7 @@ function setup(t) {
   });
   return {
     file,
+    pair: join(profile, 'reports.dosai-review'),
     open() {
       const store = createReviewResultStore(profile);
       opened.push(store);
@@ -119,6 +120,101 @@ test('Stop after both reports persists the result without retaining approval aut
   assert.equal(restored.status, 'stopped');
   assert.deepEqual(createReviewSummary(restored), createReviewSummary(complete));
   assert.equal('handoffs' in restored, false);
+});
+
+function reportPair(active) {
+  const [correctness, coverage] = active.handoffs;
+  return [
+    'DOSAI-REVIEW-REPORTS/1',
+    'candidate\t' + config.head,
+    'patch-sha256\t' + config.patchSha256,
+    ['correctness', correctness.handoffId, 'No findings', '0'].join('\t'),
+    ['test-coverage', coverage.handoffId, 'Incomplete', '2'].join('\t'),
+  ].join('\n') + '\n';
+}
+
+test('an approved import commits two reports together, and both survive Stop and reopen', async t => {
+  const h = setup(t);
+  const { store, engine } = h.open();
+  const active = await approve(engine);
+  writeFileSync(h.pair, reportPair(active));
+  const reader = new DatabaseSync(h.file, { readOnly: true });
+  try {
+    reader.exec('BEGIN');
+    reader.prepare('SELECT MAX(revision) FROM checkpoints').get();
+    await assert.rejects(engine.importReports(ref(active), async () => h.pair), /could not be saved/);
+    assert.deepEqual(store.read(), { revision: 0, result: null });
+    assert.deepEqual((await engine.getSession()).reports, []);
+  } finally {
+    reader.close();
+  }
+
+  const imported = await engine.importReports(ref(active), async () => h.pair);
+  assert.equal(imported.status, 'complete');
+  assert.deepEqual(imported.handoffs, []);
+  assert.equal(store.read().revision, 1);
+  assert.deepEqual(imported.reports.map(r => [r.lane, r.verdict, r.findings]), [
+    ['correctness', 'No findings', 0], ['test-coverage', 'Incomplete', 2],
+  ]);
+  assert.deepEqual(imported.receipt.body.events.map(e => e.type), [
+    'prepared', 'locally-approved', 'report-recorded', 'report-recorded', 'completed',
+  ]);
+  const never = () => assert.fail('Replayed import opened a file picker');
+  await assert.rejects(engine.importReports(ref(active), never), /outstanding/);
+  const stopped = await engine.stop(ref(active));
+  await assert.rejects(engine.importReports(ref(active), never), /outstanding/);
+  const checkpoint = store.read();
+  assert.equal(checkpoint.revision, 2);
+  store.close();
+
+  const reopened = h.open();
+  const restored = await reopened.engine.getSession();
+  assert.equal(restored.status, 'stopped');
+  assert.deepEqual(createReviewSummary(restored), createReviewSummary(stopped));
+  assert.equal('handoffs' in restored, false);
+  assert.deepEqual(reopened.store.read(), checkpoint);
+  assert.doesNotMatch(JSON.stringify(checkpoint), /handoffId|sessionId|planSha256/);
+});
+
+test('a partial, oversized, linked or wrong-scope import records neither report', async t => {
+  const h = setup(t);
+  const { store, engine } = h.open();
+  const active = await approve(engine);
+  const pair = reportPair(active);
+  for (const invalid of [
+    pair.replace(active.handoffs[1].handoffId, active.handoffs[0].handoffId),
+    pair.replace('Incomplete\t2', 'Findings\t0'),
+    pair.replace('test-coverage\t', 'correctness\t'),
+    pair.replace(config.head, config.base),
+    pair.replace(config.patchSha256, '1'.repeat(64)),
+    pair.trimEnd() + '\textra\n',
+    pair + ' '.repeat(1024),
+  ]) {
+    writeFileSync(h.pair, invalid);
+    await assert.rejects(engine.importReports(ref(active), async () => h.pair), /file|candidate|handoff|finding/);
+    assert.deepEqual(store.read(), { revision: 0, result: null });
+    assert.deepEqual((await engine.getSession()).reports, []);
+  }
+  writeFileSync(h.pair, pair);
+  symlinkSync(h.pair, h.pair + '.linked.dosai-review');
+  await assert.rejects(engine.importReports(ref(active), async () => h.pair + '.linked.dosai-review'), /invalid/);
+  assert.deepEqual(await engine.getSession(), active);
+});
+
+test('Stop while the picker is open rejects the selected file and preserves the stopped checkpoint', async t => {
+  const h = setup(t);
+  const { store, engine } = h.open();
+  const active = await approve(engine);
+  writeFileSync(h.pair, reportPair(active));
+  const picker = Promise.withResolvers();
+  const pending = engine.importReports(ref(active), () => picker.promise);
+  await assert.rejects(engine.importReports(ref(active), () => assert.fail('Second picker')), /already/);
+  await engine.stop(ref(active));
+  const checkpoint = store.read();
+  picker.resolve(h.pair);
+  await assert.rejects(pending, /outstanding/);
+  assert.deepEqual(checkpoint, { revision: 1, result: { version: 1, config, status: 'stopped', reports: [] } });
+  assert.deepEqual(store.read(), checkpoint);
 });
 
 test('a locked result store leaves a report unrecorded and fences Stop before a retry', async t => {

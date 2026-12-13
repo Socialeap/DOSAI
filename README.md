@@ -54,6 +54,7 @@ access, deployment, and destructive mutations are out of scope.
 
 ## Project Documents
 
+- [Import two local review reports](docs/development/local-review-report-intake.md)
 - [AI agent initialization](AGENTS.md)
 - [AI role registry](docs/development/ai-roles/README.md)
 - [Technical Peer Reviewer v1](docs/development/ai-roles/technical-peer-reviewer-v1.md)

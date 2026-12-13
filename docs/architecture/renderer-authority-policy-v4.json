@@ -1,0 +1,8 @@
+{
+  "schema_version": 4,
+  "supersedes": "docs/architecture/renderer-authority-policy-v3.json",
+  "accepted_adr": "docs/decisions/0001-runtime-and-privilege-boundaries.md",
+  "additional_allowed_calls": [
+    { "path": "window.dosai.review.importReports", "argument_count": 1 }
+  ]
+}
