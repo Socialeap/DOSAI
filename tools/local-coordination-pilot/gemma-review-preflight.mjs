@@ -41,7 +41,8 @@ export const gemmaReviewPlan = Object.freeze({
   lane: 'test-coverage',
   arguments: Object.freeze([
     '--no-conversation', '--no-warmup', '--no-display-prompt', '--no-context-shift',
-    '--log-disable', '--temp', '0', '--seed', '42', '--threads', '4', '--gpu-layers', '0',
+    '--simple-io', '--log-colors', 'off', '--log-verbosity', '1',
+    '--temp', '0', '--seed', '42', '--threads', '4', '--gpu-layers', '0',
   ]),
   contextTokens: 1024,
   maxOutputTokens: 64,
@@ -72,23 +73,47 @@ export function requireGemmaMemory(pressure, kernelLevel, phase) {
   );
 }
 
-export function readGemmaFixtureOutcome(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > gemmaReviewPlan.maxReplyBytes) {
-    throw new Error('Gemma reply rejected.');
+class GemmaReplyError extends Error {
+  constructor(reason, message = 'Gemma reply rejected.') {
+    super(message);
+    this.reason = reason;
   }
+}
+
+export function readGemmaFixtureOutcome(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new GemmaReplyError('REPLY_FORMAT');
+  if (bytes.length > gemmaReviewPlan.maxReplyBytes) throw new GemmaReplyError('REPLY_LIMIT');
+  if (bytes.every(byte => [9, 10, 13, 32].includes(byte))) throw new GemmaReplyError('REPLY_EMPTY');
   let value;
   try {
     value = parseStrictJsonBytes(bytes);
   } catch {
-    throw new Error('Gemma reply rejected.');
+    throw new GemmaReplyError('REPLY_FORMAT');
   }
   if (!value || Object.getPrototypeOf(value) !== Object.prototype ||
       Object.keys(value).length !== 1 || !Object.hasOwn(value, 'finding') ||
       ![finding, 'NO_FINDINGS', 'INCOMPLETE'].includes(value.finding)) {
-    throw new Error('Gemma reply rejected.');
+    throw new GemmaReplyError('REPLY_SCHEMA');
   }
-  if (value.finding !== finding) throw new Error('Gemma did not identify the expected synthetic coverage gap.');
+  if (value.finding !== finding) {
+    throw new GemmaReplyError('FIXTURE_MISMATCH', 'Gemma did not identify the expected synthetic coverage gap.');
+  }
   return outcome;
+}
+
+export function gemmaFailureSummary(error, modelLaunchAttempted) {
+  if (error instanceof GemmaReplyError) return { reason: error.reason };
+  if (error?.name === 'AbortError') return { reason: 'STOPPED' };
+  if (error?.name === 'TimeoutError') return { reason: 'TIMED_OUT' };
+  if (!modelLaunchAttempted) return { reason: 'PRE_LAUNCH_HOLD' };
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { reason: 'WORKER_OUTPUT_LIMIT' };
+  if (Number.isSafeInteger(error?.code) && error.code >= 1 && error.code <= 255) {
+    return { reason: 'WORKER_EXIT', exitCode: error.code };
+  }
+  if (['SIGABRT', 'SIGBUS', 'SIGILL', 'SIGINT', 'SIGKILL', 'SIGSEGV', 'SIGTERM'].includes(error?.signal)) {
+    return { reason: 'WORKER_SIGNAL', signal: error.signal };
+  }
+  return { reason: 'WORKER_FAILURE' };
 }
 
 // This contract delegates native confirmation and completion to its trusted caller.
@@ -111,9 +136,15 @@ export function createBoundedGemmaReview({ confirm, complete, now = () => perfor
       }
 
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(gemmaReviewPlan.timeoutMs)]);
-      const response = await complete(Object.freeze({
-        plan: gemmaReviewPlan, planSha256: gemmaPlanSha256, prompt: gemmaFixturePrompt, schema: gemmaReplySchema, signal,
-      }));
+      let response;
+      try {
+        response = await complete(Object.freeze({
+          plan: gemmaReviewPlan, planSha256: gemmaPlanSha256, prompt: gemmaFixturePrompt, schema: gemmaReplySchema, signal,
+        }));
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      }
       signal.throwIfAborted();
       const outcome = readGemmaFixtureOutcome(response);
       return Object.freeze({ planSha256: gemmaPlanSha256, outcome });

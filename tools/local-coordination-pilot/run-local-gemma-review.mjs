@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { createBoundedGemmaReview, gemmaPlanSha256, gemmaReviewPlan, requireGemmaMemory } from './gemma-review-preflight.mjs';
+import { createBoundedGemmaReview, gemmaFailureSummary, gemmaPlanSha256, gemmaReviewPlan, requireGemmaMemory } from './gemma-review-preflight.mjs';
 
 const exec = promisify(execFile);
 const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
@@ -77,6 +77,13 @@ async function memoryReady(phase) {
   const { stdout } = await exec('/usr/bin/memory_pressure', ['-Q'], { timeout: 5_000 });
   const level = await exec('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeout: 5_000 });
   requireGemmaMemory(stdout, level.stdout, phase);
+}
+
+function outputSizes({ stdout, stderr }) {
+  return {
+    stdoutBytes: Buffer.isBuffer(stdout) ? stdout.length : undefined,
+    stderrBytes: Buffer.isBuffer(stderr) ? stderr.length : undefined,
+  };
 }
 
 async function run() {
@@ -160,7 +167,7 @@ async function run() {
       ...options, timeout: 30_000,
     });
     await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', gemmaPlanSha256], options);
-    const version = await exec('/usr/bin/sandbox-exec', ['-f', profile, runner, '--version'], options);
+    const version = await exec(sandbox, ['-f', profile, runner, ...plan.arguments, '--version'], options);
     if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
       throw new Error('Unexpected standalone runner version.');
     }
@@ -182,6 +189,7 @@ async function run() {
     }
     cancelled.signal.throwIfAborted();
     let modelLaunchAttempted = false;
+    let workerIO;
     review = createBoundedGemmaReview({
       async confirm(_plan, planSha256, signal) {
         const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
@@ -198,13 +206,20 @@ async function run() {
         await memoryReady('before model launch');
         request.signal.throwIfAborted();
         modelLaunchAttempted = true;
-        const reply = await exec('/usr/bin/sandbox-exec', [
-          '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
-          '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
-          '--json-schema', request.schema,
-        ], {
-          ...options, encoding: 'buffer', timeout: plan.timeoutMs, killSignal: 'SIGKILL', signal: request.signal,
-        });
+        let reply;
+        try {
+          reply = await exec('/usr/bin/sandbox-exec', [
+            '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
+            '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
+            '--json-schema', request.schema,
+          ], {
+            ...options, encoding: 'buffer', timeout: plan.timeoutMs, killSignal: 'SIGKILL', signal: request.signal,
+          });
+        } catch (error) {
+          workerIO = outputSizes(error);
+          throw error;
+        }
+        workerIO = outputSizes(reply);
         return reply.stdout;
       },
     });
@@ -212,9 +227,12 @@ async function run() {
     let result;
     try {
       const completed = await review.run();
-      result = { status: 'COMPLETED', modelLaunchAttempted, ...completed };
+      result = { status: 'COMPLETED', modelLaunchAttempted, ...completed, workerIO };
     } catch (error) {
-      const held = { status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted };
+      const held = {
+        status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted,
+        failure: gemmaFailureSummary(error, modelLaunchAttempted), workerIO,
+      };
       await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
       throw error;
     }

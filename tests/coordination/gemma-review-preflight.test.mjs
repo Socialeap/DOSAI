@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import {
-  createBoundedGemmaReview, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
+  createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 
@@ -111,4 +111,36 @@ test('Gemma memory gate preserves its threshold and reports the actual hold phas
   assert.throws(() => requireGemmaMemory(rating(70), '2', 'before model launch'),
     /before model launch.*70%.*level 2/);
   assert.throws(() => requireGemmaMemory('', '', 'before preflight'), /unavailable.*unavailable/);
+});
+
+
+test('completion logging preserves the response channel and uses basic subprocess I/O', () => {
+  const args = gemmaReviewPlan.arguments;
+  assert.ok(args.includes('--simple-io'));
+  assert.equal(args[args.indexOf('--log-verbosity') + 1], '1');
+  assert.equal(args[args.indexOf('--log-colors') + 1], 'off');
+  assert.ok(!args.includes('--log-disable'));
+});
+
+test('a one-shot receipt distinguishes worker exit from reply rejection without retaining raw output', () => {
+  const childError = Object.assign(new Error('untrusted stderr'), {
+    code: 2, stdout: Buffer.from('untrusted stdout'), stderr: Buffer.from('untrusted stderr'),
+  });
+  assert.deepEqual(gemmaFailureSummary(childError, true), { reason: 'WORKER_EXIT', exitCode: 2 });
+  assert.deepEqual(gemmaFailureSummary(childError, false), { reason: 'PRE_LAUNCH_HOLD' });
+  assert.deepEqual(gemmaFailureSummary({ signal: 'SIGKILL' }, true), {
+    reason: 'WORKER_SIGNAL', signal: 'SIGKILL',
+  });
+  assert.deepEqual(gemmaFailureSummary({ name: 'TimeoutError' }, true), { reason: 'TIMED_OUT' });
+  assert.deepEqual(gemmaFailureSummary({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, true), {
+    reason: 'WORKER_OUTPUT_LIMIT',
+  });
+  assert.throws(() => readGemmaFixtureOutcome(Buffer.from(' \n')), error => {
+    assert.deepEqual(gemmaFailureSummary(error, true), { reason: 'REPLY_EMPTY' });
+    return true;
+  });
+  assert.throws(() => readGemmaFixtureOutcome(Buffer.from('{"finding":"INCOMPLETE"}')), error => {
+    assert.deepEqual(gemmaFailureSummary(error, true), { reason: 'FIXTURE_MISMATCH' });
+    return true;
+  });
 });

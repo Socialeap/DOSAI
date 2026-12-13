@@ -71,3 +71,23 @@ The redacted receipt indicates whether a model launch was attempted. It does not
 
 This proof is bounded to the M1. Gmail, the live ledger, account settings and
 native-builder gates are outside its execution scope.
+
+
+## Response capture correction
+
+The first approved M1 attempt remained consumed. The worker process started
+and the receipt ended with no admitted report. Platform logs show the sandbox
+continuing to deny terminal and filesystem writes. The first receipt did not
+capture the worker's exit status or reply length, so it cannot establish
+whether the model produced a finding.
+
+The pinned completion runner routes generated text through its generic log
+channel. A model-free test against the release's logging library confirmed
+that pausing logging suppresses that channel. The launcher now keeps generic
+stdout with bounded error verbosity, simple subprocess I/O and colors off.
+It still parses only the bounded JSON stdout. Future receipts distinguish an
+empty or invalid reply, a fixture mismatch and process failure, with byte
+counts and allowlisted exit metadata. They omit raw output and diagnostics.
+The corrected plan requires a new one-use stage and fresh native approval.
+[Completion output](https://github.com/ggml-org/llama.cpp/blob/b13171/tools/completion/completion.cpp#L637-L659)
+and [logger behavior](https://github.com/ggml-org/llama.cpp/blob/b13171/common/log.cpp#L223-L231)
