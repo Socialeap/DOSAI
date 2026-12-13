@@ -1,0 +1,241 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { assertPlan, assertTicket, checkObservation, createTicket, isId, planDigest, stages }
+  from './relay-contract.mjs';
+
+const running = {
+  assign: 'Waiting for Dot',
+  audit: 'Waiting for Muse',
+  write: 'Recording the test Sheet',
+  read: 'Verifying the test Sheet',
+  follow: 'Watching for a late update',
+};
+const checking = {
+  assign: 'Checking Dot’s existing reply',
+  audit: 'Checking Muse’s existing reply',
+  write: 'Checking whether the test Sheet write landed',
+  read: 'Checking the test Sheet',
+  follow: 'Checking the test Sheet',
+};
+const labels = {
+  assign: 'Dot assigned the tagged handoff to Muse',
+  audit: 'Muse returned the audit',
+  write: 'The test Sheet recorded the observed events',
+  read: 'DOSAI verified the saved Sheet result',
+};
+const states = ['running', 'checking', 'held', 'blocked', 'stopped', 'complete'];
+const reasons = [null, 'INTERRUPTED', 'APPROVAL_EXPIRED', 'DELIVERY_UNCONFIRMED', 'INVALID_OBSERVATION'];
+
+function validateState(state) {
+  if (state === null) return;
+  if (!state || state.version !== 1 || state.planDigest !== planDigest || !isId(state.runId) ||
+      !states.includes(state.status) || !reasons.includes(state.reason) ||
+      !Number.isSafeInteger(state.approvalCount) || state.approvalCount < 1 ||
+      !Array.isArray(state.receipts) || state.receipts.length > stages.length) {
+    throw new Error('INVALID_CHECKPOINT');
+  }
+  const identities = new Set();
+  for (const [index, receipt] of state.receipts.entries()) {
+    if (!receipt || !isId(receipt.commandId) || identities.has(receipt.commandId) ||
+        receipt.kind !== stages[index] || !['first-attempt', 'readback'].includes(receipt.via)) {
+      throw new Error('INVALID_RECEIPT');
+    }
+    identities.add(receipt.commandId);
+  }
+  if (state.pending !== null) {
+    assertTicket(state.pending);
+    if (state.pending.runId !== state.runId || state.pending.kind !== stages[state.receipts.length] ||
+        identities.has(state.pending.commandId)) throw new Error('INVALID_PENDING_OPERATION');
+  }
+  if (state.status === 'complete' && (state.pending || state.receipts.length !== stages.length)) {
+    throw new Error('INVALID_COMPLETION');
+  }
+}
+
+// Cancellation closes the local observation even if a transport ignores the signal.
+async function observeWithin(effect, ticket, parent, ms) {
+  parent.throwIfAborted();
+  const child = new AbortController();
+  let interrupt;
+  let timer;
+  try {
+    const constrained = new Promise(resolve => {
+      interrupt = () => {
+        child.abort();
+        resolve(null);
+      };
+      parent.addEventListener('abort', interrupt, { once: true });
+      timer = setTimeout(interrupt, ms);
+    });
+    const response = Promise.resolve().then(() => {
+      child.signal.throwIfAborted();
+      return effect(ticket, child.signal);
+    });
+    return await Promise.race([constrained, response.catch(() => null)]);
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener('abort', interrupt);
+  }
+}
+
+export function createRelay({
+  plan, journal, transport, approve, publish,
+  limits = { approvalMs: 900_000, operationMs: 5_000, observations: 4, observeDelayMs: 350 },
+}) {
+  assertPlan(plan);
+  let entry = journal.read();
+  validateState(entry.state);
+  let active;
+
+  const view = () => {
+    const state = entry.state;
+    const status = state?.status ?? 'idle';
+    const stage = state?.pending?.kind ?? stages[state?.receipts.length ?? 0];
+    const busy = active !== undefined;
+    const phase = {
+      idle: 'Ready for rehearsal',
+      running: running[stage] ?? 'Finishing the rehearsal',
+      checking: checking[stage],
+      held: 'On hold · existing delivery needs verification',
+      blocked: 'On hold · response could not be verified',
+      stopped: 'Stopped',
+      complete: 'Rehearsal complete',
+    };
+    return {
+      status,
+      phase: busy && active.deadline === undefined ? 'Waiting for local approval' : phase[status],
+      busy,
+      canStart: !busy && ['idle', 'stopped', 'complete'].includes(status),
+      canResume: !busy && status === 'held',
+      canStop: busy || status === 'held' || status === 'blocked',
+      approvalCount: state?.approvalCount ?? 0,
+      receipts: state?.receipts.filter(receipt => labels[receipt.kind]).map(receipt =>
+        labels[receipt.kind] + (receipt.via === 'readback' ? ' · confirmed by readback' : '')) ?? [],
+      verified: state?.receipts.some(receipt => receipt.kind === 'read') ?? false,
+    };
+  };
+
+  function save(state) {
+    entry = journal.append(entry.revision, state);
+    publish(view());
+  }
+
+  const interrupted = entry.state;
+  if (interrupted && ['running', 'checking'].includes(interrupted.status)) {
+    entry = journal.append(entry.revision, { ...interrupted, status: 'held', reason: 'INTERRUPTED' });
+  }
+
+  function remaining(session) {
+    return Math.floor(session.deadline - performance.now());
+  }
+
+  async function use(session, effect, ticket) {
+    const ms = Math.min(remaining(session), limits.operationMs);
+    if (active !== session || ms <= 0 || session.controller.signal.aborted) return null;
+    const reply = await observeWithin(effect, ticket, session.controller.signal, ms);
+    if (active !== session || remaining(session) <= 0) return null;
+    return reply;
+  }
+
+  async function run(session) {
+    while (active === session && remaining(session) > 0) {
+      const state = entry.state;
+      const kind = stages[state.receipts.length];
+      if (!kind) {
+        save({ ...state, status: 'complete', reason: null });
+        return;
+      }
+
+      // The first checkpoint survives a crash between the transport effect and its reply.
+      const pending = state.pending;
+      const ticket = pending ?? createTicket(state.runId, randomUUID(), kind);
+      let via = pending ? 'readback' : 'first-attempt';
+      let reply = null;
+      if (!pending) {
+        save({ ...state, status: 'running', reason: null, pending: ticket });
+        reply = await use(session, transport.perform, ticket);
+      }
+      if (active !== session) return;
+      let confirmed = reply !== null && checkObservation(ticket, reply);
+      if (!confirmed) {
+        via = 'readback';
+        save({ ...entry.state, status: 'checking', reason: null });
+        for (let i = 0; i < limits.observations && !confirmed && remaining(session) > 0; i++) {
+          await delay(Math.min(remaining(session), limits.observeDelayMs),
+            undefined, { signal: session.controller.signal });
+          reply = await use(session, transport.check, ticket);
+          if (active !== session) return;
+          confirmed = reply !== null && checkObservation(ticket, reply);
+        }
+      }
+      if (!confirmed || remaining(session) <= 0) {
+        save({ ...entry.state, status: 'held',
+          reason: remaining(session) <= 0 ? 'APPROVAL_EXPIRED' : 'DELIVERY_UNCONFIRMED' });
+        return;
+      }
+      save({ ...entry.state, status: 'running', reason: null, pending: null,
+        receipts: [...state.receipts, { kind, commandId: ticket.commandId, via }] });
+    }
+    if (active === session) save({ ...entry.state, status: 'held', reason: 'APPROVAL_EXPIRED' });
+  }
+
+  async function begin(resume) {
+    const current = view();
+    if (resume ? !current.canResume : !current.canStart) return current;
+    const session = { controller: new AbortController() };
+    active = session;
+    publish(view());
+    try {
+      if (await approve({ resume, signal: session.controller.signal }) !== true ||
+          active !== session) return view();
+      if (!matchesJournalHead()) throw new Error('STALE_CHECKPOINT');
+      // Time spent opening or reading the approval dialog consumes no work window.
+      session.deadline = performance.now() + limits.approvalMs;
+      const initial = resume ? { ...entry.state, approvalCount: entry.state.approvalCount + 1 }
+        : { version: 1, runId: randomUUID(), planDigest, receipts: [], pending: null, approvalCount: 1 };
+      save({ ...initial, status: 'running', reason: null });
+      await run(session);
+    } catch (error) {
+      if (active === session && entry.state && matchesJournalHead()) {
+        save({ ...entry.state, status: 'blocked', reason: 'INVALID_OBSERVATION' });
+      } else if (active === session) {
+        throw error;
+      }
+    } finally {
+      if (active === session) {
+        active = undefined;
+        publish(view());
+      }
+    }
+    return view();
+  }
+
+  function matchesJournalHead() {
+    return journal.read().revision === entry.revision;
+  }
+
+  function fence() {
+    const session = active;
+    active = undefined;
+    session?.controller.abort();
+  }
+
+  return Object.freeze({
+    view,
+    start: () => begin(false),
+    resume: () => begin(true),
+    stop() {
+      if (!view().canStop) return view();
+      fence();
+      if (entry.state) save({ ...entry.state, status: 'stopped', reason: null });
+      else publish(view());
+      return view();
+    },
+    interrupt() {
+      fence();
+      if (['running', 'checking'].includes(entry.state?.status)) {
+        save({ ...entry.state, status: 'held', reason: 'INTERRUPTED' });
+      }
+    },
+  });
+}
