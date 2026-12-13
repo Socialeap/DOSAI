@@ -59,7 +59,13 @@ test('DOSAI sample two-reviewer flow binds approval to one plan and receipts to 
   assert.equal(complete.receipt.body.assurance, 'VOLATILE_UNSIGNED');
   assert.equal(complete.receipt.sha256, createHash('sha256').update(JSON.stringify(complete.receipt.body)).digest('hex'));
   assert.throws(() => complete.receipt.body.events.push({ type: 'prepared' }), TypeError);
-  assert.equal((await engine.stop(ref(complete))).status, 'complete');
+  const stopped = await engine.stop(ref(complete));
+  assert.equal(stopped.status, 'stopped');
+  assert.deepEqual(stopped.reports, complete.reports);
+  assert.deepEqual(createReviewSummary(stopped), createReviewSummary(complete));
+  assert.deepEqual(stopped.receipt.body.events.map(({ type }) => type), [
+    'prepared', 'locally-approved', 'report-recorded', 'report-recorded', 'completed', 'stopped',
+  ]);
   assert.equal(pending.receipt.body.events.length, 1);
 });
 
