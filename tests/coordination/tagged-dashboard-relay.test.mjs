@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { openLocalFixture } from '../../src/main/tagged-handoff/local-fixture.mjs';
-import { audit, observation, PLAN, sheetProjection, stages } from '../../src/main/tagged-handoff/relay-contract.mjs';
+import { audit, createTicket, observation, PLAN, planDigest, sheetProjection, stages }
+  from '../../src/main/tagged-handoff/relay-contract.mjs';
 import { openJournal } from '../../src/main/tagged-handoff/relay-journal.mjs';
 import { createRelay } from '../../src/main/tagged-handoff/relay.mjs';
 
@@ -221,6 +223,95 @@ test('a busy first checkpoint starts no actions and retains no approval', async 
   relay.stop();
   assert.equal(relay.view().status, 'idle');
   assert.equal(h.journal.read().revision, 0);
+});
+
+async function interruptedAudit(h) {
+  const runId = randomUUID();
+  const assignment = createTicket(runId, randomUUID(), 'assign');
+  const pending = createTicket(runId, randomUUID(), 'audit');
+  const { signal } = new AbortController();
+  await h.transport.perform(assignment, signal);
+  const receipts = [{ kind: 'assign', commandId: assignment.commandId, via: 'first-attempt' }];
+  const checkpoint = h.journal.append(0, {
+    version: 1, runId, planDigest, status: 'checking', reason: null, pending, receipts, approvalCount: 1,
+  });
+  await h.transport.perform(pending, signal);
+  return checkpoint;
+}
+
+test('relaunch under a reader lock shows busy and approved Resume reads back the saved ticket', async t => {
+  const h = setup(t);
+  const before = await interruptedAudit(h);
+  const fixture = h.fixtureJournal.read();
+  const release = holdReader(t, h.journalPath);
+  const decisions = [false, true, true];
+  const checks = [];
+  const resumed = h.reopen({
+    async approve({ resume }) {
+      assert.equal(resume, true);
+      return decisions.shift();
+    },
+    transport: {
+      ...h.transport,
+      check(ticket, signal) {
+        checks.push(ticket);
+        return h.transport.check(ticket, signal);
+      },
+    },
+  });
+  assert.match(resumed.view().phase, /SQLite journal is busy/);
+  assert.equal(resumed.view().canStart, false);
+  assert.equal(resumed.view().canResume, true);
+  assert.equal(resumed.view().approvalCount, 1);
+  assert.deepEqual(h.journal.read(), before);
+
+  await resumed.start();
+  assert.equal(decisions.length, 3);
+  await resumed.resume(); // Declined.
+  await resumed.resume(); // Approved, but the journal is still locked.
+  assert.deepEqual(decisions, [true]);
+  assert.deepEqual(checks, []);
+  assert.deepEqual(h.effects.map(ticket => ticket.kind), ['assign', 'audit']);
+  assert.deepEqual(h.journal.read(), before);
+  assert.deepEqual(h.fixtureJournal.read(), fixture);
+  assert.match(resumed.view().phase, /SQLite journal is busy/);
+  assert.equal(resumed.view().canResume, true);
+
+  release();
+  await resumed.resume();
+  assert.deepEqual(decisions, []);
+  assert.deepEqual(checks, [before.state.pending]);
+  assert.deepEqual(h.effects.map(ticket => ticket.kind), stages);
+  const after = h.journal.read().state;
+  assert.equal(after.status, 'complete');
+  assert.equal(after.approvalCount, 2);
+  assert.deepEqual(after.receipts[1], {
+    kind: 'audit', commandId: before.state.pending.commandId, via: 'readback',
+  });
+  assert.deepEqual(h.fixtureJournal.read().state.operations.slice(0, 2), fixture.state.operations);
+});
+
+test('Stop during a busy relaunch prevents Resume until the stopped state is durable', async t => {
+  const h = setup(t);
+  const before = await interruptedAudit(h);
+  const release = holdReader(t, h.journalPath);
+  const reopened = h.reopen({
+    async approve() { assert.fail('Stop must prevent a new approval'); },
+  });
+  reopened.stop();
+  assert.equal(reopened.view().canResume, false);
+  assert.match(reopened.view().phase, /SQLite journal is busy/);
+  assert.deepEqual(h.journal.read(), before);
+  release();
+  await reopened.resume();
+  assert.equal(reopened.view().canResume, false);
+  assert.deepEqual(h.journal.read(), before);
+  reopened.stop();
+  const after = h.journal.read().state;
+  assert.equal(after.status, 'stopped');
+  assert.deepEqual(after.pending, before.state.pending);
+  assert.deepEqual(h.effects.map(ticket => ticket.kind), ['assign', 'audit']);
+  assert.equal(h.reopen().view().status, 'stopped');
 });
 
 test('a busy fixture journal cannot trigger a resend when approved readback finds no saved result', async t => {
