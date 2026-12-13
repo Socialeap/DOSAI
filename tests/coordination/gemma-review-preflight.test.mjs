@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import {
-  createGemmaReviewRehearsal, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
+  createBoundedGemmaReview, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 
@@ -12,7 +12,7 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 
 test('one exact fresh approval produces one bounded coverage result in the intake outcome shape', async () => {
   let requests = 0;
-  const rehearsal = createGemmaReviewRehearsal({
+  const rehearsal = createBoundedGemmaReview({
     async confirm(plan, planSha) {
       assert.equal(plan, gemmaReviewPlan);
       assert.equal(sha(JSON.stringify(plan)), planSha);
@@ -41,7 +41,7 @@ test('one exact fresh approval produces one bounded coverage result in the intak
 test('denial, mismatched digest, and expiry leave completion unreachable', async () => {
   for (const answer of [false, true, '1'.repeat(64), gemmaPlanSha256]) {
     let time = 0;
-    const rehearsal = createGemmaReviewRehearsal({
+    const rehearsal = createBoundedGemmaReview({
       now: () => time,
       async confirm() {
         if (answer === gemmaPlanSha256) time = gemmaReviewPlan.approvalWindowMs;
@@ -56,7 +56,7 @@ test('denial, mismatched digest, and expiry leave completion unreachable', async
 
 test('Stop before approval or completion fences the one-shot result', async () => {
   const approval = Promise.withResolvers();
-  const first = createGemmaReviewRehearsal({
+  const first = createBoundedGemmaReview({
     confirm: () => approval.promise,
     complete: () => assert.fail('Stopped review invoked completion'),
   });
@@ -67,7 +67,7 @@ test('Stop before approval or completion fences the one-shot result', async () =
 
   const pending = Promise.withResolvers();
   const started = Promise.withResolvers();
-  const second = createGemmaReviewRehearsal({
+  const second = createBoundedGemmaReview({
     confirm: async () => gemmaPlanSha256,
     complete({ signal }) {
       started.resolve(signal);
@@ -94,7 +94,7 @@ test('malformed, oversized, duplicate, extra, and semantically wrong replies fai
 });
 
 test('a failed completion consumes the attempt', async () => {
-  const rehearsal = createGemmaReviewRehearsal({
+  const rehearsal = createBoundedGemmaReview({
     confirm: async () => gemmaPlanSha256,
     async complete() { throw new Error('Offline test failure'); },
   });

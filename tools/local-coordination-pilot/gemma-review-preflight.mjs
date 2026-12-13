@@ -76,8 +76,8 @@ export function readGemmaFixtureOutcome(bytes) {
   return outcome;
 }
 
-// Dependency-injected contract rehearsal. This module has no process or network adapter.
-export function createGemmaReviewRehearsal({ confirm, complete, now = () => performance.now() }) {
+// This contract delegates native confirmation and completion to its trusted caller.
+export function createBoundedGemmaReview({ confirm, complete, now = () => performance.now() }) {
   const controller = new AbortController();
   let attempted = false;
 
@@ -85,7 +85,7 @@ export function createGemmaReviewRehearsal({ confirm, complete, now = () => perf
     stop: () => controller.abort(),
     async run() {
       controller.signal.throwIfAborted();
-      if (attempted) throw new Error('This Gemma rehearsal attempt is already used.');
+      if (attempted) throw new Error('This Gemma review attempt is already used.');
       attempted = true;
 
       const deadline = now() + gemmaReviewPlan.approvalWindowMs;

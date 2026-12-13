@@ -1,0 +1,171 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { constants, mkdtemp, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
+import { homedir, userInfo } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { createBoundedGemmaReview, gemmaPlanSha256, gemmaReviewPlan } from './gemma-review-preflight.mjs';
+
+const exec = promisify(execFile);
+const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
+const assetBytes = 17_281_988;
+const swift = fileURLToPath(new URL('./gemma-review-approval.swift', import.meta.url));
+const plan = gemmaReviewPlan;
+
+async function fingerprint(path, expectedSize, copyTo) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!before.isFile() || before.nlink !== 1n ||
+        (expectedSize !== undefined && before.size !== BigInt(expectedSize))) {
+      throw new Error('Unexpected Gemma input file.');
+    }
+    const hash = createHash('sha256');
+    if (copyTo) {
+      const bytes = await file.readFile();
+      if (bytes.length !== expectedSize) throw new Error('Unexpected Gemma archive size.');
+      hash.update(bytes);
+      await writeFile(copyTo, bytes, { mode: 0o600, flag: 'wx' });
+    } else {
+      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    }
+    const after = await file.stat({ bigint: true });
+    if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
+      throw new Error('Gemma input changed during verification.');
+    }
+    return hash.digest('hex');
+  } finally {
+    await file.close();
+  }
+}
+
+async function memoryReady() {
+  const { stdout } = await exec('/usr/bin/memory_pressure', ['-Q'], { timeout: 5_000 });
+  const level = await exec('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeout: 5_000 });
+  const available = Number(stdout.match(/System-wide memory free percentage: (\d+)%/)?.[1]);
+  if (!(available >= 70) || level.stdout.trim() !== '1') {
+    throw new Error('The M1 does not meet the Gemma memory gate.');
+  }
+}
+
+async function run() {
+  const [mode, archive, ...extra] = process.argv.slice(2);
+  if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
+      !['--probe-only', '--one-native-approved-review'].includes(mode) || extra.length !== 0 ||
+      !archive || !isAbsolute(archive) || basename(archive) !== asset) {
+    throw new Error('Use pinned Node on the M1 with an explicit mode and the pinned runner archive.');
+  }
+  if ((await exec('/usr/sbin/sysctl', ['-n', 'hw.model'])).stdout.trim() !== 'Macmini9,1') {
+    throw new Error('This reviewer is scoped to the M1 Mac mini.');
+  }
+  if (mode === '--one-native-approved-review') {
+    const consoleUser = (await exec('/usr/bin/stat', ['-f', '%Su', '/dev/console'])).stdout.trim();
+    if (!process.stdin.isTTY || !process.stdout.isTTY || Boolean(process.env.SSH_CONNECTION) ||
+        Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
+      throw new Error('The one-run approval must be opened from Terminal in the local M1 desktop login.');
+    }
+    await memoryReady();
+  }
+
+  const home = await realpath(homedir());
+  const models = join(home, '.ollama', 'models');
+  const model = join(models, 'blobs', 'sha256-' + plan.modelSha256);
+  const manifest = join(models, 'manifests', 'registry.ollama.ai', 'library', 'gemma4', 'latest');
+  if (!/^\/[a-zA-Z0-9._/-]+$/.test(home) || await realpath(model) !== model) {
+    throw new Error('The Gemma model must use the pinned local file path.');
+  }
+  if (await fingerprint(manifest) !== plan.manifestSha256 ||
+      await fingerprint(model, plan.modelBytes) !== plan.modelSha256) {
+    throw new Error('The local Gemma fingerprint does not match the approved candidate.');
+  }
+
+  const root = await mkdtemp('/private/tmp/dosai-gemma-review.');
+  const vettedArchive = join(root, asset);
+  const runner = join(root, 'llama-b13171', 'llama-completion');
+  const approval = join(root, 'approval');
+  const profile = join(root, 'review.sb');
+  const prompt = join(root, 'fixture.txt');
+  const empty = join(root, 'home');
+  const temp = join(root, 'tmp');
+  const env = { HOME: empty, TMPDIR: temp, PATH: '/usr/bin:/bin', LC_ALL: 'C' };
+  let review;
+  const cancelled = new AbortController();
+  const stop = () => {
+    cancelled.abort();
+    review?.stop();
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    await mkdir(empty, { mode: 0o700 });
+    await mkdir(temp, { mode: 0o700 });
+    if (await fingerprint(archive, assetBytes, vettedArchive) !== plan.archiveSha256) {
+      throw new Error('The standalone runner archive does not match the published checksum.');
+    }
+    await exec('/usr/bin/tar', ['-xzf', vettedArchive, '-C', root, 'llama-b13171'], { env, cwd: root, timeout: 20_000 });
+    if (await fingerprint(runner) !== plan.runnerSha256) throw new Error('Unexpected standalone runner.');
+    await writeFile(profile, [
+      '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny process-fork)',
+      '(deny file-read* (subpath ' + JSON.stringify(home) + '))',
+      '(allow file-read* (literal ' + JSON.stringify(model) + '))',
+    ].join('\n'), { mode: 0o600, flag: 'wx' });
+    await exec('/usr/bin/swiftc', ['-swift-version', '6', swift, '-o', approval], { env, cwd: root, timeout: 30_000 });
+    await exec(approval, ['--validate-only', gemmaPlanSha256], { env, cwd: root, timeout: 5_000 });
+    const options = { env, cwd: root, timeout: 5_000, maxBuffer: 4096 };
+    const version = await exec('/usr/bin/sandbox-exec', ['-f', profile, runner, '--version'], options);
+    if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
+      throw new Error('Unexpected standalone runner version.');
+    }
+    if (mode === '--probe-only') {
+      console.log(JSON.stringify({
+        status: 'GEMMA_PROBE_ONLY', planSha256: gemmaPlanSha256, modelRequests: 0, nativeDialogValidated: true,
+      }));
+      return;
+    }
+
+    cancelled.signal.throwIfAborted();
+    review = createBoundedGemmaReview({
+      async confirm(_plan, planSha256, signal) {
+        const reply = await exec(approval, ['--approve', planSha256], {
+          ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
+        });
+        return reply.stdout.trim();
+      },
+      async complete(request) {
+        if (await fingerprint(model, plan.modelBytes) !== plan.modelSha256) {
+          throw new Error('The local Gemma model changed after approval.');
+        }
+        await memoryReady();
+        request.signal.throwIfAborted();
+        await writeFile(prompt, request.prompt, { mode: 0o600, flag: 'wx' });
+        const reply = await exec('/usr/bin/sandbox-exec', [
+          '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
+          '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
+          '--json-schema', request.schema,
+        ], {
+          ...options, encoding: 'buffer', timeout: plan.timeoutMs, killSignal: 'SIGKILL', signal: request.signal,
+        });
+        return reply.stdout;
+      },
+    });
+    console.log(JSON.stringify(await review.run()));
+  } finally {
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  try {
+    await run();
+  } catch (error) {
+    // Never echo subprocess arguments, diagnostics, or unvalidated model output.
+    const safe = error instanceof Error && !Object.hasOwn(error, 'cmd') && !Object.hasOwn(error, 'path') &&
+      !Object.hasOwn(error, 'code') && /^(The |This |Unexpected |Use |Gemma )/.test(error.message);
+    console.error(safe ? error.message : 'DOSAI_GEMMA_REVIEW_HELD');
+    process.exitCode = 1;
+  }
+}

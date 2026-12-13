@@ -47,18 +47,24 @@ node --test tests/coordination/gemma-review-preflight.test.mjs
 
 The rehearsal uses injected approval and completion doubles. It checks
 approval expiry, Stop, a single attempt, rejected replies and the expected
-coverage finding. The confirmed read-only startup has no model request path.
+coverage finding. The read-only probe validates the native dialog and checks the standalone runner version without an inference request.
 
 ## First-request gate
 
-Before any generation, review a one-shot launcher that verifies the archived
-runner and exact model, enforces the demonstrated sandbox and timeout, and
-shows the fixture, model, limits and full plan digest in a fresh native
-approval. Require the owner to approve that exact attempt locally. Cancel or
-failure consumes the attempt. Stop must terminate the process and reject any
-late result before it reaches intake. If the memory gate defers the job or the
-sandbox canaries drift, hold the request. Do not substitute another runner,
-model, endpoint or provider.
+The standalone launcher verifies the archived runner and exact model, then
+enforces the network- and write-denied sandbox before running the pinned CLI.
+It requires the local M1 console user to start the one-run command from
+Terminal. Run it under the shared workload gate. A fresh native dialog shows the
+scope and full plan digest. **Deny** is the default. Approval permits one
+bounded request for the synthetic fixture. Control-C stops the attempt. A
+denial, timeout, failed containment check, or wrong reply ends the attempt.
+There is no retry or provider fallback.
+
+Start with `--probe-only` and the published archive. This mode checks the model
+and launcher and validates the native dialog binary without displaying it.
+Use `--one-native-approved-review` for the one-shot trial only after the
+probe and review gates pass. The trial prints a redacted coverage outcome.
+It does not record outcomes in DOSAI or dispatch a second review.
 
 This proof is bounded to the M1. Gmail, the live ledger, account settings and
 native-builder gates are outside its execution scope.
