@@ -3,6 +3,13 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_STATE_BYTES = 65_536;
+const BUSY_TIMEOUT_MS = 150;
+
+export function isSqliteBusy(error) {
+  // The low byte carries the primary result code, including for extended BUSY codes.
+  return error?.code === 'ERR_SQLITE_ERROR' && Number.isInteger(error.errcode) &&
+    (error.errcode & 0xff) === 5; // SQLITE_BUSY
+}
 
 export function privateDirectory(path) {
   try {
@@ -29,7 +36,8 @@ export function openJournal(file) {
     throw new Error('PRIVATE_JOURNAL_REQUIRED');
   }
 
-  const db = new DatabaseSync(file, { allowExtension: false });
+  // Let SQLite wait within the same statement. The relay never retries a transport effect.
+  const db = new DatabaseSync(file, { allowExtension: false, timeout: BUSY_TIMEOUT_MS });
   try {
     db.exec(`
       PRAGMA trusted_schema=OFF;

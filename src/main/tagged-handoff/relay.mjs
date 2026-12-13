@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertPlan, assertTicket, checkObservation, createTicket, isId, planDigest, stages }
   from './relay-contract.mjs';
+import { isSqliteBusy } from './relay-journal.mjs';
 
 const running = {
   assign: 'Waiting for Dot',
@@ -24,7 +25,8 @@ const labels = {
   read: 'DOSAI verified the saved result',
 };
 const states = ['running', 'checking', 'held', 'blocked', 'stopped', 'complete'];
-const reasons = [null, 'INTERRUPTED', 'APPROVAL_EXPIRED', 'DELIVERY_UNCONFIRMED', 'INVALID_OBSERVATION'];
+const reasons = [null, 'INTERRUPTED', 'APPROVAL_EXPIRED', 'DELIVERY_UNCONFIRMED', 'INVALID_OBSERVATION',
+  'SQLITE_BUSY'];
 
 function validateState(state) {
   if (state === null) return;
@@ -71,7 +73,10 @@ async function observeWithin(effect, ticket, parent, ms) {
       child.signal.throwIfAborted();
       return effect(ticket, child.signal);
     });
-    return await Promise.race([constrained, response.catch(() => null)]);
+    return await Promise.race([constrained, response.catch(error => {
+      if (isSqliteBusy(error)) throw error;
+      return null;
+    })]);
   } finally {
     clearTimeout(timer);
     parent.removeEventListener('abort', interrupt);
@@ -86,10 +91,11 @@ export function createRelay({
   let entry = journal.read();
   validateState(entry.state);
   let active;
+  let journalBusy = false;
 
   const view = () => {
     const state = entry.state;
-    const status = state?.status ?? 'idle';
+    const status = journalBusy ? 'blocked' : state?.status ?? 'idle';
     const stage = state?.pending?.kind ?? stages[state?.receipts.length ?? 0];
     const busy = active !== undefined;
     const phase = {
@@ -101,9 +107,11 @@ export function createRelay({
       stopped: 'Stopped',
       complete: 'Rehearsal complete',
     };
+    const journalPhase = journalBusy || state?.reason === 'SQLITE_BUSY'
+      ? 'On hold · local SQLite journal is busy' : phase[status];
     return {
       status,
-      phase: busy && active.deadline === undefined ? 'Waiting for local approval' : phase[status],
+      phase: busy && active.deadline === undefined ? 'Waiting for local approval' : journalPhase,
       busy,
       canStart: !busy && ['idle', 'stopped', 'complete'].includes(status),
       canResume: !busy && status === 'held',
@@ -117,7 +125,19 @@ export function createRelay({
 
   function save(state) {
     entry = journal.append(entry.revision, state);
+    journalBusy = false;
     publish(view());
+  }
+
+  // A journal that cannot record a boundary must leave its last checkpoint intact.
+  function saveBoundary(state) {
+    try {
+      save(state);
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error;
+      journalBusy = true;
+      publish(view());
+    }
   }
 
   const interrupted = entry.state;
@@ -196,7 +216,13 @@ export function createRelay({
       save({ ...initial, status: 'running', reason: null });
       await run(session);
     } catch (error) {
-      if (active === session && entry.state && matchesJournalHead()) {
+      if (active === session && isSqliteBusy(error)) {
+        if (['running', 'checking'].includes(entry.state?.status)) {
+          saveBoundary({ ...entry.state, status: 'held', reason: 'SQLITE_BUSY' });
+        } else {
+          journalBusy = true;
+        }
+      } else if (active === session && entry.state && matchesJournalHead()) {
         save({ ...entry.state, status: 'blocked', reason: 'INVALID_OBSERVATION' });
       } else if (active === session) {
         throw error;
@@ -227,14 +253,17 @@ export function createRelay({
     stop() {
       if (!view().canStop) return view();
       fence();
-      if (entry.state) save({ ...entry.state, status: 'stopped', reason: null });
-      else publish(view());
+      if (entry.state) saveBoundary({ ...entry.state, status: 'stopped', reason: null });
+      else {
+        journalBusy = false;
+        publish(view());
+      }
       return view();
     },
     interrupt() {
       fence();
-      if (['running', 'checking'].includes(entry.state?.status)) {
-        save({ ...entry.state, status: 'held', reason: 'INTERRUPTED' });
+      if (!journalBusy && ['running', 'checking'].includes(entry.state?.status)) {
+        saveBoundary({ ...entry.state, status: 'held', reason: 'INTERRUPTED' });
       }
     },
   });
