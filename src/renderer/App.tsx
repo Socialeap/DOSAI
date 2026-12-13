@@ -107,6 +107,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
   const pending = session?.status === 'awaiting-approval';
   const active = session?.status === 'active';
   const locked = pending || active;
+  const canStop = locked || session?.status === 'complete';
   const restored = session === null ? saved : null;
   const status = session?.status ?? restored?.status;
   const reviewSummary = createReviewSummary(session ?? restored);
@@ -222,7 +223,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
             {pending && session && (
               <p className="hint">Approval expires at {new Date(session.plan.approvalExpiresAt).toLocaleTimeString()}.</p>
             )}
-            {session && (locked || session.stopSaveFailure === 'retryable') && (
+            {session && (canStop || session.stopSaveFailure === 'retryable') && (
               <div className="actions">
                 {pending && (
                   <button className="primary" disabled={busy} type="button"
@@ -231,7 +232,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
                   </button>
                 )}
                 <button type="button" disabled={busy}
-                  onClick={() => stopReview(session.plan)}>{locked ? 'Stop review' : 'Retry saving Stop'}</button>
+                  onClick={() => stopReview(session.plan)}>{canStop ? 'Stop review' : 'Retry saving Stop'}</button>
               </div>
             )}
           </section>

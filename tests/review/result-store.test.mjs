@@ -96,6 +96,31 @@ test('partial and complete results restore separately from the live session', as
   assert.equal('handoffs' in restored, false);
 });
 
+test('Stop after both reports persists the result without retaining approval authority', async t => {
+  const h = setup(t);
+  const { store, engine } = h.open();
+  const active = await approve(engine);
+  const first = reportFor(active, 'correctness');
+  const second = reportFor(active, 'test-coverage');
+  await engine.recordReport(first);
+  const complete = await engine.recordReport(second);
+
+  const stopped = await engine.stop(ref(active));
+  assert.equal(stopped.status, 'stopped');
+  assert.deepEqual(stopped.handoffs, []);
+  assert.deepEqual(stopped.reports, complete.reports);
+  await assert.rejects(engine.recordReport(second), /outstanding/);
+  const checkpoint = store.read();
+  await engine.stop(ref(active));
+  assert.deepEqual(store.read(), checkpoint);
+  store.close();
+
+  const restored = await h.open().engine.getSession();
+  assert.equal(restored.status, 'stopped');
+  assert.deepEqual(createReviewSummary(restored), createReviewSummary(complete));
+  assert.equal('handoffs' in restored, false);
+});
+
 test('a locked result store leaves a report unrecorded and fences Stop before a retry', async t => {
   const h = setup(t);
   const { store, engine } = h.open();

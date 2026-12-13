@@ -1,7 +1,8 @@
 import type { ReviewSnapshot } from '../contracts/review-session';
 
 export function createReviewSummary(session: ReviewSnapshot | null) {
-  if (session?.status !== 'complete') return null;
+  if (!session || (session.status !== 'complete' && session.status !== 'stopped') ||
+      session.reports.length !== 2) return null;
   const config = 'plan' in session ? session.plan.config : session.config;
 
   const { repository, base, head, patchSha256, correctness, testCoverage } = config;

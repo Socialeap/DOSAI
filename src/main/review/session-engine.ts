@@ -74,7 +74,7 @@ function validFindings(verdict: ReviewVerdict, findings: unknown): findings is n
 
 export function validateSavedReviewResult(input: unknown): SavedReviewResult {
   const { version, config, status, reports } = fields(input, ['version', 'config', 'status', 'reports']);
-  const limits = { interrupted: 1, stopped: 1, complete: 2 } as const;
+  const limits = { interrupted: 1, stopped: 2, complete: 2 } as const;
   if (version !== 1 || !choice(status, ['interrupted', 'stopped', 'complete']) || !Array.isArray(reports) ||
       reports.length > limits[status] || (status !== 'stopped' && reports.length !== limits[status])) {
     throw new Error('Invalid saved review result.');
@@ -232,7 +232,7 @@ export class ReviewSessionEngine {
 
   async stop(input: unknown): Promise<ReviewSession> {
     const session = this.requireSession(fields(input, ['sessionId', 'planSha256']));
-    if (session.status === 'awaiting-approval' || session.status === 'active') {
+    if (session.status === 'awaiting-approval' || session.status === 'active' || session.status === 'complete') {
       session.status = 'stopped';
       session.handoffs = [];
       this.append(session, 'stopped');
