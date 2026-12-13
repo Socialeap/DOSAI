@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { openLocalFixture } from '../fixtures/tagged-dashboard/local-fixture.mjs';
-import { audit, observation, PLAN, sheetProjection, stages } from '../fixtures/tagged-dashboard/relay-contract.mjs';
-import { openJournal } from '../fixtures/tagged-dashboard/relay-journal.mjs';
-import { createRelay } from '../fixtures/tagged-dashboard/relay.mjs';
+import { openLocalFixture } from '../../src/main/tagged-handoff/local-fixture.mjs';
+import { audit, observation, PLAN, sheetProjection, stages } from '../../src/main/tagged-handoff/relay-contract.mjs';
+import { openJournal } from '../../src/main/tagged-handoff/relay-journal.mjs';
+import { createRelay } from '../../src/main/tagged-handoff/relay.mjs';
 
 const oldReply = {
   assignment_id: 'A-001', accepted: true, batches: 2, rows_reviewed: 10,

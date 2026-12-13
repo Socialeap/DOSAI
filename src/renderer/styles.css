@@ -110,6 +110,7 @@ button:disabled { cursor: default; }
 .receipt { margin-top: 18px; }
 .receipt summary { cursor: pointer; font-size: 13px; font-weight: 650; }
 .receipt label { margin-top: 12px; }
+.handoff-entry { margin-block: 0 18px; }
 .error { padding: 12px; border: 1px solid #a15848; border-radius: 6px; color: #ffd1c8; font-size: 13px; }
 
 @media (max-width: 760px) {

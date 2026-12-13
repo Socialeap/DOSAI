@@ -18,9 +18,13 @@ const plist = require('plist');
 const bundleName = 'DOSAI Tagged Dashboard QA';
 const bundleId = 'com.socialeap.dosai.tagged-dashboard-qa';
 const fixture = join(root, 'tests/fixtures/tagged-dashboard');
+const relay = join(root, 'src/main/tagged-handoff');
 const out = join(root, 'out');
-const sources = ['dashboard.css', 'dashboard.js', 'index.html', 'main.mjs', 'preload.cjs', 'relay.mjs',
-  'relay-contract.mjs', 'relay-journal.mjs', 'local-fixture.mjs'];
+const sources = new Map([
+  ...['dashboard.css', 'dashboard.js', 'index.html', 'main.mjs', 'preload.cjs'].map(name => [name, join(fixture, name)]),
+  ...['controller.mjs', 'relay.mjs', 'relay-contract.mjs', 'relay-journal.mjs', 'local-fixture.mjs']
+    .map(name => [name, join(relay, name)]),
+]);
 const manifest = JSON.stringify({ name: 'dosai-tagged-dashboard-qa', version: '0.1.0', type: 'module', main: 'main.mjs' });
 const flags = {
   [FuseV1Options.RunAsNode]: false,
@@ -57,8 +61,8 @@ async function verify(bundle) {
   assert.deepEqual(info.ElectronAsarIntegrity, {
     'Resources/app.asar': { algorithm: 'SHA256', hash: archiveHeaderHash(archive) },
   });
-  assert.deepEqual(listPackage(archive).sort(), [...sources, 'package.json'].map(path => '/' + path).sort());
-  for (const name of sources) assert.deepEqual(extractFile(archive, name), readFileSync(join(fixture, name)), name);
+  assert.deepEqual(listPackage(archive).sort(), [...sources.keys(), 'package.json'].map(path => '/' + path).sort());
+  for (const [name, path] of sources) assert.deepEqual(extractFile(archive, name), readFileSync(path), name);
   assert.equal(extractFile(archive, 'package.json').toString(), manifest);
   const actual = await getCurrentFuseWire(executable);
   for (const [fuse, on] of Object.entries(flags)) assert.equal(actual[fuse], on ? FuseState.ENABLE : FuseState.DISABLE);
@@ -74,8 +78,7 @@ async function packageFixture() {
   const assets = join(staging, 'assets');
   try {
     mkdirSync(assets);
-    for (const name of sources) {
-      const input = join(fixture, name);
+    for (const [name, input] of sources) {
       if (/\.[cm]?js$/.test(name)) command(process.execPath, ['--check', input]);
       copyFileSync(input, join(assets, name));
     }
