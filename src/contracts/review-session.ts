@@ -91,8 +91,17 @@ export interface ReviewSession {
   readonly receipt: ReviewReceipt;
 }
 
+export interface SavedReviewResult {
+  readonly version: 1;
+  readonly config: ReviewConfig;
+  readonly status: 'interrupted' | 'stopped' | 'complete';
+  readonly reports: readonly Omit<ReviewReport, 'handoffId'>[];
+}
+
+export type ReviewSnapshot = ReviewSession | SavedReviewResult;
+
 export interface ReviewBridge {
-  getSession(): Promise<ReviewSession | null>;
+  getSession(): Promise<ReviewSnapshot | null>;
   prepare(config: ReviewConfig): Promise<ReviewSession>;
   requestApproval(ref: ReviewSessionRef): Promise<ReviewSession>;
   recordReport(report: ReviewReportInput): Promise<ReviewSession>;

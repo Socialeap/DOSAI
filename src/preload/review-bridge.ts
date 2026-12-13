@@ -1,9 +1,9 @@
 import { ipcRenderer } from 'electron';
 
 import { REVIEW_IPC } from '../contracts/ipc';
-import type { ReviewBridge, ReviewSession } from '../contracts/review-session';
+import type { ReviewBridge, ReviewSession, ReviewSnapshot } from '../contracts/review-session';
 
-function invoke<T extends ReviewSession | null>(
+function invoke<T extends ReviewSnapshot | null>(
   operation: keyof typeof REVIEW_IPC,
   argumentCount: number,
   args: readonly unknown[],
@@ -16,7 +16,7 @@ function invoke<T extends ReviewSession | null>(
 
 export function createReviewBridge(): ReviewBridge {
   return Object.freeze({
-    getSession: (...args: unknown[]) => invoke<ReviewSession | null>('getSession', 0, args),
+    getSession: (...args: unknown[]) => invoke<ReviewSnapshot | null>('getSession', 0, args),
     prepare: (...args: unknown[]) => invoke<ReviewSession>('prepare', 1, args),
     requestApproval: (...args: unknown[]) => invoke<ReviewSession>('requestApproval', 1, args),
     recordReport: (...args: unknown[]) => invoke<ReviewSession>('recordReport', 1, args),

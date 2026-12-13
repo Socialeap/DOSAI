@@ -10,13 +10,16 @@ if (root === null) {
 }
 
 async function bootstrap(container: HTMLElement): Promise<void> {
-  const [runtime, initialSession] = await Promise.all([
+  const [runtime, review] = await Promise.all([
     window.dosai.runtime.getSnapshot(),
-    window.dosai.review.getSession(),
+    window.dosai.review.getSession().then(
+      initialSession => ({ initialSession, reviewUnavailable: false }),
+      () => ({ initialSession: null, reviewUnavailable: true }),
+    ),
   ]);
   createRoot(container).render(
     <StrictMode>
-      <App runtime={runtime} initialSession={initialSession} />
+      <App runtime={runtime} {...review} />
     </StrictMode>,
   );
 }

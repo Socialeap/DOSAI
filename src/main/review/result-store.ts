@@ -1,0 +1,26 @@
+import { join } from 'node:path';
+import { openJournal } from '../tagged-handoff/relay-journal.mjs';
+import { validateSavedReviewResult, type ReviewResultStore } from './session-engine.ts';
+
+export function createReviewResultStore(userData: string): ReviewResultStore & { close(): void } {
+  let journal: ReturnType<typeof openJournal> | undefined;
+  const open = () => journal ??= openJournal(join(userData, 'manual-review', 'results.sqlite'));
+
+  return {
+    read() {
+      const { revision, state } = open().read();
+      return { revision, result: revision === 0 && state === null ? null : validateSavedReviewResult(state) };
+    },
+    save(revision, result) {
+      try {
+        return open().append(revision, validateSavedReviewResult(result)).revision;
+      } catch (cause) {
+        throw new Error('This manual review result could not be saved on this Mac.', { cause });
+      }
+    },
+    close() {
+      journal?.close();
+      journal = undefined;
+    },
+  };
+}

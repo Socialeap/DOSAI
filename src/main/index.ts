@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { registerApplicationIpc } from './ipc/register-application-ipc';
 import { registerReviewIpc } from './ipc/register-review-ipc';
 import { registerTaggedHandoffIpc } from './ipc/register-tagged-handoff-ipc';
+import { createReviewResultStore } from './review/result-store';
 import { installApplicationProtocol, registerApplicationScheme } from './security/application-protocol';
 import { configureDefaultSession } from './security/session-policy';
 import { createMainWindow } from './window/main-window';
@@ -18,8 +19,11 @@ void app.whenReady().then(async () => {
   installApplicationProtocol(join(__dirname, '../renderer'));
   configureDefaultSession(app.isPackaged);
   registerApplicationIpc(app.isPackaged);
-  registerReviewIpc(app.isPackaged);
-  registerTaggedHandoffIpc(app.isPackaged, app.getPath('userData'));
+  const userData = app.getPath('userData');
+  const reviewResults = createReviewResultStore(userData);
+  registerReviewIpc(app.isPackaged, reviewResults);
+  app.once('will-quit', () => reviewResults.close());
+  registerTaggedHandoffIpc(app.isPackaged, userData);
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
   app.on('activate', () => {

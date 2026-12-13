@@ -1,10 +1,10 @@
-import type { ReviewSession } from '../contracts/review-session';
+import type { ReviewSnapshot } from '../contracts/review-session';
 
-export function createReviewSummary(session: ReviewSession | null) {
-  const body = session?.receipt.body;
-  if (body?.status !== 'complete') return null;
+export function createReviewSummary(session: ReviewSnapshot | null) {
+  if (session?.status !== 'complete') return null;
+  const config = 'plan' in session ? session.plan.config : session.config;
 
-  const { repository, base, head, patchSha256, correctness, testCoverage } = body.plan.config;
+  const { repository, base, head, patchSha256, correctness, testCoverage } = config;
   return {
     version: 1,
     status: 'both-reports-recorded',
@@ -12,8 +12,8 @@ export function createReviewSummary(session: ReviewSession | null) {
     base,
     candidate: head,
     patchSha256,
-    effects: body.effects,
-    reports: body.reports.map(({ lane, verdict, findings, provenance }) => ({
+    effects: 'MANUAL_REVIEW_COORDINATION_ONLY',
+    reports: session.reports.map(({ lane, verdict, findings, provenance }) => ({
       lane,
       reviewer: lane === 'correctness' ? correctness : testCoverage,
       verdict,

@@ -3,19 +3,21 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   DOSAI_REVIEW_SAMPLE, REVIEW_AGENTS, REVIEW_LANES, REVIEW_LANE_LABELS, REVIEW_VERDICTS,
   type ReviewAgent, type ReviewConfig, type ReviewHandoff, type ReviewReport,
-  type ReviewReportInput, type ReviewSession, type ReviewSessionRef, type ReviewStatus, type ReviewVerdict,
+  type ReviewReportInput, type ReviewSession, type ReviewSessionRef, type ReviewSnapshot, type ReviewStatus,
+  type ReviewVerdict, type SavedReviewResult,
 } from '../contracts/review-session';
 import type { RuntimeSnapshot } from '../contracts/runtime';
 import { createReviewSummary } from './review-summary';
 import { TaggedHandoffPanel } from './TaggedHandoffPanel';
 
-const STATUS: Record<ReviewStatus, string> = {
+const STATUS: Record<ReviewStatus | SavedReviewResult['status'], string> = {
   'awaiting-approval': 'Awaiting local approval',
   active: 'In review',
   denied: 'Approval denied',
   expired: 'Approval expired',
   stopped: 'Stopped',
   complete: 'Both reports recorded',
+  interrupted: 'Interrupted',
 };
 
 function ReviewerSelect({ name, agent, onChange }: {
@@ -82,7 +84,7 @@ function ReportForm({ handoff, session, busy, onRecord }: {
   );
 }
 
-function ReportDetails({ report }: { report: ReviewReport }) {
+function ReportDetails({ report }: { report: Pick<ReviewReport, 'verdict' | 'findings'> }) {
   return (
     <p className="report-summary">
       <strong>{report.verdict}</strong>
@@ -91,18 +93,23 @@ function ReportDetails({ report }: { report: ReviewReport }) {
   );
 }
 
-export function App({ runtime, initialSession }: {
+export function App({ runtime, initialSession, reviewUnavailable = false }: {
   readonly runtime: RuntimeSnapshot;
-  readonly initialSession: ReviewSession | null;
+  readonly initialSession: ReviewSnapshot | null;
+  readonly reviewUnavailable?: boolean;
 }) {
-  const [config, setConfig] = useState<ReviewConfig>(initialSession?.plan.config ?? DOSAI_REVIEW_SAMPLE);
-  const [session, setSession] = useState(initialSession);
+  const saved = initialSession && 'config' in initialSession ? initialSession : null;
+  const current = initialSession && 'plan' in initialSession ? initialSession : null;
+  const [config, setConfig] = useState<ReviewConfig>(current?.plan.config ?? saved?.config ?? DOSAI_REVIEW_SAMPLE);
+  const [session, setSession] = useState(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = session?.status === 'awaiting-approval';
   const active = session?.status === 'active';
   const locked = pending || active;
-  const reviewSummary = createReviewSummary(session);
+  const restored = session === null ? saved : null;
+  const status = session?.status ?? restored?.status;
+  const reviewSummary = createReviewSummary(session ?? restored);
 
   useEffect(() => {
     if (!pending || busy || session === null) return;
@@ -150,10 +157,13 @@ export function App({ runtime, initialSession }: {
             <h2>Two-agent code review</h2>
             <p>Pin a patch and give each reviewer an independent assignment.</p>
           </div>
-          <span className="session-state" role="status">{session ? STATUS[session.status] : 'Ready to configure'}</span>
+          <span className="session-state" role="status">
+            {reviewUnavailable ? 'Review unavailable' : status ? STATUS[status] : 'Ready to configure'}
+          </span>
         </header>
 
         {error && <p className="error" role="alert">{error}</p>}
+        {reviewUnavailable && <p className="error" role="alert">Could not open the local review store.</p>}
 
         <div className="columns">
           <section className="panel" aria-labelledby="target-heading">
@@ -162,7 +172,7 @@ export function App({ runtime, initialSession }: {
               event.preventDefault();
               void run(() => window.dosai.review.prepare(config));
             }}>
-              <fieldset disabled={locked || busy}>
+              <fieldset disabled={locked || busy || reviewUnavailable}>
                 <label>
                   Repository
                   <input required maxLength={140} placeholder="owner/repository" value={config.repository}
@@ -193,8 +203,8 @@ export function App({ runtime, initialSession }: {
 
               {!locked && (
                 <div className="actions">
-                  <button className="primary" disabled={busy} type="submit">Prepare review</button>
-                  <button type="button" disabled={busy} onClick={() => setConfig(DOSAI_REVIEW_SAMPLE)}>Use DOSAI sample</button>
+                  <button className="primary" disabled={busy || reviewUnavailable} type="submit">Prepare review</button>
+                  <button type="button" disabled={busy || reviewUnavailable} onClick={() => setConfig(DOSAI_REVIEW_SAMPLE)}>Use DOSAI sample</button>
                 </div>
               )}
             </form>
@@ -218,13 +228,15 @@ export function App({ runtime, initialSession }: {
 
           <section className="panel" aria-labelledby="handoff-heading">
             <h3 id="handoff-heading">Reviewers</h3>
-            <p className="hint">{active
-              ? 'Share each handoff with its assigned reviewer in a separate chat. Record the verdict and count here.'
-              : 'Handoffs are available after approval in the native macOS dialog.'}</p>
+            <p className="hint">{restored
+              ? `Saved review for ${restored.config.repository} at ${restored.config.head.slice(0, 12)}. Read-only.`
+              : active
+                ? 'Share each handoff with its assigned reviewer in a separate chat. Record the verdict and count here.'
+                : 'Handoffs are available after approval in the native macOS dialog.'}</p>
             {REVIEW_LANES.map((lane) => {
               const handoff = session?.handoffs.find((item) => item.lane === lane);
-              const report = session?.reports.find((item) => item.lane === lane);
-              const assignments = session?.plan.config ?? config;
+              const report = (session?.reports ?? restored?.reports)?.find((item) => item.lane === lane);
+              const assignments = session?.plan.config ?? restored?.config ?? config;
               const agent = lane === 'correctness' ? assignments.correctness : assignments.testCoverage;
               return (
                 <article className="reviewer" key={lane}>
@@ -250,7 +262,7 @@ export function App({ runtime, initialSession }: {
         {reviewSummary && (
           <details className="panel receipt">
             <summary>Shareable review summary</summary>
-            <p className="hint">Copy the operator-recorded outcomes before closing this window or starting a new review.</p>
+            <p className="hint">This summary includes the pinned scope and operator-recorded outcomes.</p>
             <label>
               Summary JSON
               <textarea className="mono" rows={8} readOnly value={JSON.stringify(reviewSummary, null, 2)}
