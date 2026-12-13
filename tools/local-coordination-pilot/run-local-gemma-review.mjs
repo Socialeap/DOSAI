@@ -13,6 +13,25 @@ const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
 const assetBytes = 17_281_988;
 const swift = fileURLToPath(new URL('./gemma-review-approval.swift', import.meta.url));
 const plan = gemmaReviewPlan;
+const noNetwork = '(version 1) (allow default) (deny network*)';
+const canaries = [
+  'import errno, os, socket, sys',
+  'def deny(callback):',
+  '    try: callback()',
+  '    except OSError as error:',
+  '        if error.errno in (errno.EPERM, errno.EACCES): return',
+  '        raise',
+  '    raise RuntimeError("Sandbox canary unexpectedly allowed")',
+  'with socket.socket() as listener:',
+  '    deny(lambda: listener.bind(("127.0.0.1", 0)))',
+  'with socket.socket() as client:',
+  '    client.settimeout(1)',
+  '    deny(lambda: client.connect(("127.0.0.1", 11434)))',
+  'deny(lambda: os.close(os.open(sys.argv[2], os.O_RDONLY)))',
+  'deny(lambda: os.close(os.open("unexpected-write-canary", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)))',
+  'with open(sys.argv[1], "rb") as model:',
+  '    if model.read(4) != b"GGUF": raise RuntimeError("Unexpected model header")',
+].join('\n');
 
 async function fingerprint(path, expectedSize, copyTo) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -116,16 +135,21 @@ async function run() {
       '(deny file-read* (subpath ' + JSON.stringify(home) + '))',
       '(allow file-read* (literal ' + JSON.stringify(model) + '))',
     ].join('\n'), { mode: 0o600, flag: 'wx' });
-    await exec('/usr/bin/swiftc', ['-swift-version', '6', swift, '-o', approval], { env, cwd: root, timeout: 30_000 });
-    await exec(approval, ['--validate-only', gemmaPlanSha256], { env, cwd: root, timeout: 5_000 });
     const options = { env, cwd: root, timeout: 5_000, maxBuffer: 4096 };
+    const sandbox = '/usr/bin/sandbox-exec';
+    await exec(sandbox, ['-f', profile, '/usr/bin/python3', '-I', '-c', canaries, model, manifest], options);
+    await exec(sandbox, ['-p', noNetwork, '/usr/bin/swiftc', '-swift-version', '6', swift, '-o', approval], {
+      ...options, timeout: 30_000,
+    });
+    await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', gemmaPlanSha256], options);
     const version = await exec('/usr/bin/sandbox-exec', ['-f', profile, runner, '--version'], options);
     if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
       throw new Error('Unexpected standalone runner version.');
     }
     if (mode === '--probe-only') {
       console.log(JSON.stringify({
-        status: 'GEMMA_PROBE_ONLY', planSha256: gemmaPlanSha256, modelRequests: 0, nativeDialogValidated: true,
+        status: 'GEMMA_PROBE_ONLY', planSha256: gemmaPlanSha256, modelRequests: 0,
+        nativeDialogValidated: true, containmentCanariesPassed: true,
       }));
       return;
     }
@@ -140,7 +164,7 @@ async function run() {
     cancelled.signal.throwIfAborted();
     review = createBoundedGemmaReview({
       async confirm(_plan, planSha256, signal) {
-        const reply = await exec(approval, ['--approve', planSha256], {
+        const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
           ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
         });
         return reply.stdout.trim();

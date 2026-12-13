@@ -63,7 +63,8 @@ There is no retry or provider fallback.
 Start with `--probe-only` and the published archive. This mode checks the model
 and launcher and validates the native dialog binary without displaying it.
 Use `--one-native-approved-review` for the one-shot trial only after the
-probe and review gates pass. The trial prints a redacted coverage outcome.
+probe and review gates pass. The launcher applies the sandbox to individual
+children because macOS rejected a nested sandbox. The trial prints a redacted coverage outcome.
 It does not record outcomes in DOSAI or dispatch a second review.
 
 This proof is bounded to the M1. Gmail, the live ledger, account settings and
