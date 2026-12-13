@@ -186,7 +186,18 @@ async function run() {
         return reply.stdout;
       },
     });
-    console.log(JSON.stringify(await review.run()));
+    const receipt = join(stage, 'result.json');
+    let result;
+    try {
+      const completed = await review.run();
+      result = { status: 'COMPLETED', ...completed };
+    } catch (error) {
+      const held = { status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256 };
+      await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
+      throw error;
+    }
+    await writeFile(receipt, JSON.stringify(result) + '\n', { flag: 'wx', mode: 0o600 });
+    console.log(JSON.stringify(result));
   } finally {
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
