@@ -50,10 +50,17 @@ governs manual handoff.
    operator-entered outcomes. The receipt is held in memory, unsigned and
    unanchored. Keep it local. Use **Shareable review summary** for the pinned
    scope and operator-recorded outcomes. The summary omits session and handoff
-   IDs and the local approval event history. Copy it before closing the window
-   or starting a new review. Use **Stop review** to close an active or pending
-   session. Stop disables further recording and clears prompts in DOSAI. Stop
-   any exchange already started manually in the separate reviewer chat as well.
+   IDs and the local approval event history. DOSAI saves the latest result and
+   pinned scope in its local app profile as reports are recorded. Use **Stop
+   review** to close an active or pending session. Stop disables recording and
+   clears prompts in DOSAI. Stop any exchange already started manually in the
+   separate reviewer chat as well.
+
+5. Relaunch DOSAI to view the latest saved review without exporting. A stopped
+   or completed review opens read-only. If the app quit after recording just
+   one report, the result opens as **Interrupted**. Prompts, handoff IDs, and
+   approval authority stay in memory and are never restored. A new review
+   requires fresh approval.
 
 ## Verify a DOSAI sample summary offline
 
@@ -80,7 +87,7 @@ observed Mac test, the verified follow-up, and the offline regression command.
   enables two distinct handoffs, mismatched or replayed reports are rejected,
   and the second valid report produces the complete local receipt.
 - The desktop session has no Git broker, provider connection, agent execution,
-  persistence service, or signed audit integration. No P3, P5, native-builder,
-  or release acceptance follows from a manual review.
+  or signed audit integration. Review-result storage is local and unsigned.
+  No P3, P5, native-builder, or release acceptance follows from a manual review.
 - No backend migration, secret, deployment, or Lovable publish is needed for
   the local desktop test.

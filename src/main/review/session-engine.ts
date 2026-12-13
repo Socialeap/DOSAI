@@ -1,7 +1,8 @@
 import {
   REVIEW_AGENTS, REVIEW_LANES, REVIEW_LANE_LABELS, REVIEW_VERDICTS,
   type ReviewConfig, type ReviewEvent, type ReviewHandoff, type ReviewLane,
-  type ReviewPlan, type ReviewReceipt, type ReviewReport, type ReviewSession, type ReviewStatus,
+  type ReviewPlan, type ReviewReceipt, type ReviewReport, type ReviewSession, type ReviewSnapshot,
+  type ReviewStatus, type ReviewVerdict, type SavedReviewResult,
 } from '../../contracts/review-session.ts';
 
 const APPROVAL_MS = 5 * 60 * 1000;
@@ -17,9 +18,19 @@ type Session = {
   handoffs: readonly ReviewHandoff[];
   reports: ReviewReport[];
   events: ReviewEvent[];
+  resultRevision: number;
+  stopSaved?: boolean;
+  stopSaveFailure?: ReviewSession['stopSaveFailure'];
 };
 
 type Confirm = (plan: ReviewPlan) => Promise<boolean>;
+
+export interface ReviewResultStore {
+  read(): { revision: number; result: SavedReviewResult | null };
+  save(revision: number, result: SavedReviewResult): number;
+}
+
+export class ReviewResultConflict extends Error {}
 
 async function sha256(value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -56,6 +67,31 @@ function validateConfig(input: unknown): ReviewConfig {
   return Object.freeze({ repository, base, head, patchSha256, correctness, testCoverage });
 }
 
+function validFindings(verdict: ReviewVerdict, findings: unknown): findings is number {
+  return typeof findings === 'number' && Number.isSafeInteger(findings) && findings >= 0 && findings <= 99 &&
+    (verdict !== 'No findings' || findings === 0) && (verdict !== 'Findings' || findings > 0);
+}
+
+export function validateSavedReviewResult(input: unknown): SavedReviewResult {
+  const { version, config, status, reports } = fields(input, ['version', 'config', 'status', 'reports']);
+  const limits = { interrupted: 1, stopped: 1, complete: 2 } as const;
+  if (version !== 1 || !choice(status, ['interrupted', 'stopped', 'complete']) || !Array.isArray(reports) ||
+      reports.length > limits[status] || (status !== 'stopped' && reports.length !== limits[status])) {
+    throw new Error('Invalid saved review result.');
+  }
+  const lanes = new Set<ReviewLane>();
+  const outcomes = reports.map((input) => {
+    const { lane, verdict, findings, provenance } = fields(input, ['lane', 'verdict', 'findings', 'provenance']);
+    if (!choice(lane, REVIEW_LANES) || lanes.has(lane) || !choice(verdict, REVIEW_VERDICTS) ||
+        !validFindings(verdict, findings) || provenance !== 'OPERATOR_RECORDED_UNVERIFIED') {
+      throw new Error('Invalid saved review report.');
+    }
+    lanes.add(lane);
+    return Object.freeze({ lane, verdict, findings, provenance });
+  });
+  return Object.freeze({ version, config: validateConfig(config), status, reports: Object.freeze(outcomes) });
+}
+
 function createHandoff(plan: ReviewPlan, lane: ReviewLane): ReviewHandoff {
   const { config } = plan;
   const agent = lane === 'correctness' ? config.correctness : config.testCoverage;
@@ -85,15 +121,21 @@ export class ReviewSessionEngine {
   private preparing: symbol | undefined;
   private readonly now: () => string;
   private readonly monotonic: () => number;
+  private readonly results: ReviewResultStore | undefined;
 
-  constructor(now = () => new Date().toISOString(), monotonic = () => performance.now()) {
+  constructor(
+    now = () => new Date().toISOString(),
+    monotonic = () => performance.now(),
+    results?: ReviewResultStore,
+  ) {
     this.now = now;
     this.monotonic = monotonic;
+    this.results = results;
   }
 
-  async getSession(): Promise<ReviewSession | null> {
+  async getSession(): Promise<ReviewSnapshot | null> {
     const session = this.current;
-    return session === null ? null : this.snapshot(session);
+    return session === null ? this.results?.read().result ?? null : this.snapshot(session);
   }
 
   async prepare(input: unknown): Promise<ReviewSession> {
@@ -104,6 +146,7 @@ export class ReviewSessionEngine {
     }
 
     const config = validateConfig(input);
+    const resultRevision = this.results?.read().revision ?? 0;
     const approvalExpiresAt = new Date(Date.parse(this.now()) + APPROVAL_MS).toISOString();
     const deadline = this.monotonic() + APPROVAL_MS;
     const binding = { version: 1, sessionId: globalThis.crypto.randomUUID(), config, approvalExpiresAt } as const;
@@ -114,6 +157,7 @@ export class ReviewSessionEngine {
       if (this.preparing !== preparation) throw new Error('This review is no longer current.');
       const session: Session = {
         plan, deadline, status: 'awaiting-approval', confirming: false, handoffs: [], reports: [], events: [],
+        resultRevision,
       };
       this.append(session, 'prepared');
       this.current = session;
@@ -163,9 +207,7 @@ export class ReviewSessionEngine {
       throw new Error('This report does not match the pinned candidate commit.');
     }
     if (!choice(lane, REVIEW_LANES) || typeof handoffId !== 'string' ||
-        !choice(verdict, REVIEW_VERDICTS) || typeof findings !== 'number' ||
-        !Number.isSafeInteger(findings) || findings < 0 || findings > 99 ||
-        (verdict === 'No findings' && findings !== 0) || (verdict === 'Findings' && findings === 0)) {
+        !choice(verdict, REVIEW_VERDICTS) || !validFindings(verdict, findings)) {
       throw new Error('Invalid report lane, handoff ID, verdict, or finding count.');
     }
 
@@ -175,9 +217,12 @@ export class ReviewSessionEngine {
       throw new Error('This report does not match an outstanding approved handoff.');
     }
 
-    session.reports.push(Object.freeze({ lane, handoffId, verdict, findings, provenance: 'OPERATOR_RECORDED_UNVERIFIED' }));
+    const accepted = Object.freeze({ lane, handoffId, verdict, findings, provenance: 'OPERATOR_RECORDED_UNVERIFIED' });
+    const complete = session.reports.length + 1 === REVIEW_LANES.length;
+    this.saveResult(session, complete ? 'complete' : 'interrupted', [...session.reports, accepted]);
+    session.reports.push(accepted);
     this.append(session, 'report-recorded', lane);
-    if (session.reports.length === REVIEW_LANES.length) {
+    if (complete) {
       session.status = 'complete';
       session.handoffs = [];
       this.append(session, 'completed');
@@ -191,6 +236,17 @@ export class ReviewSessionEngine {
       session.status = 'stopped';
       session.handoffs = [];
       this.append(session, 'stopped');
+    }
+    if (session.status === 'stopped' && !session.stopSaved) {
+      // Fence approval and handoffs before attempting the durable Stop write.
+      try {
+        this.saveResult(session, 'stopped', session.reports);
+        session.stopSaved = true;
+        delete session.stopSaveFailure;
+      } catch (error) {
+        session.stopSaveFailure = error instanceof ReviewResultConflict ? 'conflict' : 'retryable';
+        throw error;
+      }
     }
     return this.snapshot(session);
   }
@@ -220,8 +276,18 @@ export class ReviewSessionEngine {
     session.events.push(Object.freeze({ type, at: this.now(), ...(lane === undefined ? {} : { lane }) }));
   }
 
+  private saveResult(session: Session, status: SavedReviewResult['status'], reports: readonly ReviewReport[]): void {
+    if (this.results) {
+      session.resultRevision = this.results.save(session.resultRevision, {
+        version: 1, config: session.plan.config, status,
+        reports: reports.map(({ lane, verdict, findings, provenance }) => ({ lane, verdict, findings, provenance })),
+      });
+    }
+  }
+
   private async snapshot(session: Session): Promise<ReviewSession> {
     this.expire(session);
+    const stopSaveFailure = session.stopSaveFailure;
     const reports = Object.freeze([...session.reports]);
     const body: ReviewReceipt['body'] = Object.freeze({
       version: 1,
@@ -235,12 +301,14 @@ export class ReviewSessionEngine {
     const digest = await sha256(body);
     this.expire(session);
     // A stop, reload, or newer transition can invalidate a snapshot during hashing.
-    if (this.current !== session || session.events.length !== body.events.length) {
+    if (this.current !== session || session.events.length !== body.events.length ||
+        stopSaveFailure !== session.stopSaveFailure) {
       throw new Error('This review changed before its receipt was available.');
     }
     return Object.freeze({
       plan: body.plan, status: body.status, handoffs: Object.freeze([...session.handoffs]),
       reports, receipt: Object.freeze({ body, sha256: digest }),
+      ...(stopSaveFailure === undefined ? {} : { stopSaveFailure }),
     });
   }
 }

@@ -1,8 +1,8 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 
 import { REVIEW_IPC } from '../../contracts/ipc.ts';
-import type { ReviewPlan, ReviewSession } from '../../contracts/review-session';
-import { ReviewSessionEngine } from '../review/session-engine.ts';
+import type { ReviewPlan, ReviewSnapshot } from '../../contracts/review-session';
+import { ReviewSessionEngine, type ReviewResultStore } from '../review/session-engine.ts';
 import { isTrustedIpcSender } from '../security/application-policy.ts';
 
 async function confirmReview(window: BrowserWindow, plan: ReviewPlan): Promise<boolean> {
@@ -32,16 +32,16 @@ async function confirmReview(window: BrowserWindow, plan: ReviewPlan): Promise<b
   return !window.isDestroyed() && response === 1;
 }
 
-type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) => Promise<ReviewSession | null>;
+type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) => Promise<ReviewSnapshot | null>;
 
-export function registerReviewIpc(isPackaged: boolean): void {
+export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultStore): void {
   const sessions = new WeakMap<BrowserWindow, ReviewSessionEngine>();
 
   function engineFor(owner: BrowserWindow): ReviewSessionEngine {
     const existing = sessions.get(owner);
     if (existing !== undefined) return existing;
 
-    const engine = new ReviewSessionEngine();
+    const engine = new ReviewSessionEngine(undefined, undefined, results);
     sessions.set(owner, engine);
     owner.once('closed', () => engine.clear());
     owner.webContents.on('render-process-gone', () => engine.clear());
