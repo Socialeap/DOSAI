@@ -7,6 +7,7 @@ import {
 } from '../contracts/review-session';
 import type { RuntimeSnapshot } from '../contracts/runtime';
 import { createReviewSummary } from './review-summary';
+import { TaggedHandoffPanel } from './TaggedHandoffPanel';
 
 const STATUS: Record<ReviewStatus, string> = {
   'awaiting-approval': 'Awaiting local approval',
@@ -143,6 +144,7 @@ export function App({ runtime, initialSession }: {
         <div className="shell-state"><span className="status-dot" aria-hidden="true" />Local review</div>
       </header>
       <main className="workspace">
+        <TaggedHandoffPanel />
         <header className="workspace-heading">
           <div>
             <h2>Two-agent code review</h2>

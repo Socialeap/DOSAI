@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { registerApplicationIpc } from './ipc/register-application-ipc';
 import { registerReviewIpc } from './ipc/register-review-ipc';
+import { registerTaggedHandoffIpc } from './ipc/register-tagged-handoff-ipc';
 import { installApplicationProtocol, registerApplicationScheme } from './security/application-protocol';
 import { configureDefaultSession } from './security/session-policy';
 import { createMainWindow } from './window/main-window';
@@ -18,6 +19,7 @@ void app.whenReady().then(async () => {
   configureDefaultSession(app.isPackaged);
   registerApplicationIpc(app.isPackaged);
   registerReviewIpc(app.isPackaged);
+  registerTaggedHandoffIpc(app.isPackaged, app.getPath('userData'));
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
   app.on('activate', () => {

@@ -86,6 +86,20 @@ hash or status merely to make the check pass.
 
 ## Tagged dashboard release QA
 
+### Open it in DOSAI
+
+Launch the standard DOSAI app and expand **Dot–Muse offline rehearsal**. Select
+**Run rehearsal** and approve the tagged $0 fixture in the native dialog. Use
+**Stop rehearsal** while the dashboard is watching for a late update. The
+result and receipts remain visible after quitting and relaunching DOSAI. An
+interrupted rehearsal stays held until you explicitly approve **Resume rehearsal**.
+
+The standard app and the release QA bundle use the same local relay. The
+rehearsal uses separate SQLite journals in the app profile and synthetic
+fixtures. Live use requires separate provider, spend, and approval evidence.
+
+### Run the packaged release check
+
 Run this check on Apple silicon before delivering the offline tagged dashboard.
 Use pinned Node and pnpm with the repository's installed dependencies. Packaging
 and native QA use separate Mac workload preflights.

@@ -2,10 +2,9 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openLocalFixture } from './local-fixture.mjs';
-import { audit, matches, PLAN } from './relay-contract.mjs';
-import { openJournal, privateDirectory } from './relay-journal.mjs';
-import { createRelay } from './relay.mjs';
+import { audit } from './relay-contract.mjs';
+import { privateDirectory } from './relay-journal.mjs';
+import { handoffId, openTaggedHandoff } from './controller.mjs';
 
 const origin = 'dosai-tagged-relay://local/';
 const entry = origin + 'index.html';
@@ -62,8 +61,6 @@ async function open() {
     } });
   });
 
-  const journal = openJournal(join(root, 'rehearsal.sqlite'));
-  const fixture = openJournal(join(root, 'fixture.sqlite'));
   const window = new BrowserWindow({ title: 'DOSAI Tagged Dashboard QA', width: 720, height: 730,
     minWidth: 490, minHeight: 560, backgroundColor: '#101813', webPreferences: {
       session: local, preload: join(import.meta.dirname, 'preload.cjs'), contextIsolation: true,
@@ -73,37 +70,15 @@ async function open() {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', event => event.preventDefault());
   contents.on('will-attach-webview', event => event.preventDefault());
-  const localFixture = openLocalFixture(fixture);
-  function dashboard(view) {
-    const details = { ...view, handoffId: PLAN.assignment, result: null };
-    if (!view.verified) return details;
-
-    const checkpoint = journal.read().state;
-    const auditReceipt = checkpoint.receipts.find(receipt => receipt.kind === 'audit');
-    const saved = fixture.read().state?.operations.find(({ ticket }) => ticket.kind === 'audit' &&
-      ticket.handoffId === PLAN.assignment && ticket.runId === checkpoint.runId &&
-      ticket.commandId === auditReceipt?.commandId);
-    if (!matches(saved?.value, audit)) return { ...details, phase: 'Saved audit could not be verified' };
-    return { ...details, result: saved.value };
-  }
-
-  const relay = createRelay({
-    plan: PLAN,
-    journal,
-    limits: { approvalMs: 900_000, operationMs: 30_000, observations: 4, observeDelayMs: 350 },
-    transport: {
-      ...localFixture,
-      async perform(ticket, signal) {
-        if (ticket.kind !== 'follow') return localFixture.perform(ticket, signal);
-        const reply = await localFixture.check(ticket, signal);
-        // The fixture returns one already-computed readback even after a Stop.
-        await delay(24_000);
-        console.log('DOSAI tagged fixture delivered its delayed readback.');
-        return reply;
-      },
+  const relay = openTaggedHandoff(root, {
+    emptyDeclineObserved() {
+      console.log('DOSAI tagged fixture declined with empty journals.');
+    },
+    lateReadbackObserved() {
+      console.log('DOSAI tagged fixture delivered its delayed readback.');
     },
     publish(view) {
-      if (!contents.isDestroyed()) contents.send('sheet:update', dashboard(view));
+      if (!contents.isDestroyed()) contents.send('sheet:update', view);
     },
     async approve({ resume, signal }) {
       const choice = resume ? 'Resume rehearsal' : 'Start rehearsal';
@@ -114,17 +89,13 @@ async function open() {
         detail: (resume
           ? 'Check the existing synthetic operation and continue only after verified readback. The rehearsal uses local fixtures and costs $0.'
           : 'Run a synthetic Dot assignment and Muse audit. The rehearsal saves to local SQLite and costs $0.') +
-          '\n\nHandoff ' + PLAN.assignment,
+          '\n\nHandoff ' + handoffId,
         buttons: ['Cancel', choice], defaultId: 0, cancelId: 0, signal,
       });
-      const approved = decision.response === 1;
-      if (!approved && journal.read().revision === 0 && fixture.read().revision === 0) {
-        console.log('DOSAI tagged fixture declined with empty journals.');
-      }
-      return approved;
+      return decision.response === 1;
     },
   });
-  const commands = { view: () => dashboard(relay.view()), start: relay.start, resume: relay.resume, stop: relay.stop };
+  const commands = { view: relay.getSnapshot, start: relay.start, resume: relay.resume, stop: relay.stop };
   for (const [action, run] of Object.entries(commands)) {
     ipcMain.handle('sheet:' + action, (event, ...args) => {
       if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
@@ -134,10 +105,7 @@ async function open() {
   }
 
   window.on('close', relay.interrupt);
-  app.once('will-quit', () => {
-    fixture.close();
-    journal.close();
-  });
+  app.once('will-quit', relay.close);
   app.on('second-instance', () => {
     if (!window.isDestroyed()) {
       window.restore();
@@ -146,7 +114,7 @@ async function open() {
   });
   await window.loadURL(entry);
   if (contents.getLastWebPreferences().sandbox !== true) throw new Error('TAGGED_QA_SANDBOX_REQUIRED');
-  const saved = dashboard(relay.view());
+  const saved = relay.getSnapshot();
   if (saved.status === 'stopped' && saved.result) {
     // Observe only trusted fixture DOM. The release runner separately checks both durable heads.
     const expectedSummary = `${audit.batches} batches · ${audit.rows} rows · ${audit.unique_ids} unique IDs · Duplicate ${audit.duplicates.join(', ')}`;

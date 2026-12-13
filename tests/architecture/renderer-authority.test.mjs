@@ -15,11 +15,17 @@ const baseline = JSON.parse(
 const successor = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v2.json'), 'utf8'),
 );
+const taggedHandoff = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v3.json'), 'utf8'),
+);
 const policy = {
   ...baseline,
   typed_bridge: {
     ...baseline.typed_bridge,
-    allowed_calls: [...baseline.typed_bridge.allowed_calls, ...successor.additional_allowed_calls],
+    allowed_calls: [
+      ...baseline.typed_bridge.allowed_calls, ...successor.additional_allowed_calls,
+      ...taggedHandoff.additional_allowed_calls,
+    ],
   },
 };
 
@@ -66,6 +72,16 @@ test('every renderer source file satisfies the no-authority policy', async () =>
     const violations = analyzeRendererAuthority(await readFile(path, 'utf8'), path, policy);
     assert.deepEqual(violations, [], `${relative(root, path)}: ${JSON.stringify(violations)}`);
   }
+});
+
+test('the offline tagged handoff adds only four zero-argument methods', () => {
+  assert.deepEqual(taggedHandoff, {
+    schema_version: 3,
+    supersedes: 'docs/architecture/renderer-authority-policy-v2.json',
+    accepted_adr: baseline.accepted_adr,
+    additional_allowed_calls: ['getSnapshot', 'start', 'resume', 'stop']
+      .map(method => ({ path: 'window.dosai.taggedHandoff.' + method, argument_count: 0 })),
+  });
 });
 
 test('malicious renderer fixtures fail in every forbidden authority category', () => {
@@ -118,6 +134,9 @@ test('typed bridge rejects aliasing, computed access, unknown methods, and argum
     'window.dosai.review.getSession(extra)',
     'const request = window.dosai.review.requestApproval',
     'window.dosai.review[operation](input)',
+    'const relay = window.dosai.taggedHandoff',
+    'window.dosai.taggedHandoff.start({ approved: true })',
+    'window.dosai.taggedHandoff.send()',
     'globalThis.dosai.runtime.getSnapshot()',
     'self.dosai.runtime.getSnapshot()',
     'window.window.dosai.runtime.getSnapshot()',

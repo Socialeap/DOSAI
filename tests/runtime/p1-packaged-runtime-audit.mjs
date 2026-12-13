@@ -332,11 +332,12 @@ export async function runP1PackagedRuntimeAudit() {
       }
 
       return {
-        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'review,runtime' &&
-          Object.keys(window.dosai.review).sort().join(',') === 'getSession,prepare,recordReport,requestApproval,stop',
+        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'review,runtime,taggedHandoff' &&
+          Object.keys(window.dosai.review).sort().join(',') === 'getSession,prepare,recordReport,requestApproval,stop' &&
+          Object.keys(window.dosai.taggedHandoff).sort().join(',') === 'getSnapshot,resume,start,stop',
         frameBridgeUnavailable,
         frozenBridge: Object.isFrozen(window.dosai) && Object.isFrozen(window.dosai.runtime) &&
-          Object.isFrozen(window.dosai.review),
+          Object.isFrozen(window.dosai.review) && Object.isFrozen(window.dosai.taggedHandoff),
         inlineScriptBlocked: globalThis.__dosai_inline_probe === false,
         nodeGlobalsAbsent: typeof globalThis.require === 'undefined' && typeof globalThis.process === 'undefined',
         nodeImportRejected: await rejectedImport(),

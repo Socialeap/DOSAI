@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "supersedes": "docs/architecture/renderer-authority-policy-v2.json",
+  "accepted_adr": "docs/decisions/0001-runtime-and-privilege-boundaries.md",
+  "additional_allowed_calls": [
+    { "path": "window.dosai.taggedHandoff.getSnapshot", "argument_count": 0 },
+    { "path": "window.dosai.taggedHandoff.start", "argument_count": 0 },
+    { "path": "window.dosai.taggedHandoff.resume", "argument_count": 0 },
+    { "path": "window.dosai.taggedHandoff.stop", "argument_count": 0 }
+  ]
+}

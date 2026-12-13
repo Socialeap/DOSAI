@@ -6,22 +6,22 @@ import { assertPlan, assertTicket, checkObservation, createTicket, isId, planDig
 const running = {
   assign: 'Waiting for Dot',
   audit: 'Waiting for Muse',
-  write: 'Recording the test Sheet',
-  read: 'Verifying the test Sheet',
+  write: 'Saving the local fixture result',
+  read: 'Verifying the local fixture result',
   follow: 'Watching for a late update',
 };
 const checking = {
   assign: 'Checking Dot’s existing reply',
   audit: 'Checking Muse’s existing reply',
-  write: 'Checking whether the test Sheet write landed',
-  read: 'Checking the test Sheet',
-  follow: 'Checking the test Sheet',
+  write: 'Checking whether the local result was saved',
+  read: 'Checking the local result',
+  follow: 'Checking the local result',
 };
 const labels = {
   assign: 'Dot assigned the tagged handoff to Muse',
   audit: 'Muse returned the audit',
-  write: 'The test Sheet recorded the observed events',
-  read: 'DOSAI verified the saved Sheet result',
+  write: 'The local fixture recorded the events',
+  read: 'DOSAI verified the saved result',
 };
 const states = ['running', 'checking', 'held', 'blocked', 'stopped', 'complete'];
 const reasons = [null, 'INTERRUPTED', 'APPROVAL_EXPIRED', 'DELIVERY_UNCONFIRMED', 'INVALID_OBSERVATION'];
