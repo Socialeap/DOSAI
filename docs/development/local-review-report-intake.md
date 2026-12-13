@@ -29,3 +29,18 @@ you no longer need it. DOSAI restores the review from its local result store.
 
 For a review with one result recorded already, use the existing form for the
 remaining report. Each new review issues fresh handoff IDs.
+
+## Run the offline fixture round trip
+
+From the repository root with Node 24.18.0 selected, run:
+
+```sh
+"$HOME/.local/bin/codex-heavy" node --test tests/review/offline-review-roundtrip.test.mjs
+```
+
+The test uses simulated dialog responses and the shipping preload, intake and
+SQLite code. Each fixture gets its lane and handoff ID from the approved sample
+review. It generates a private report file with fixed synthetic outcomes. The
+test rejects swapped handoff IDs, then imports the correct file. It checks both
+exact outcomes after Stop and reopening the local store with the report files
+removed. The fixture generator is outside the shipping app.
