@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { openLocalFixture } from '../../src/main/tagged-handoff/local-fixture.mjs';
 import { audit, observation, PLAN, sheetProjection, stages } from '../../src/main/tagged-handoff/relay-contract.mjs';
 import { openJournal } from '../../src/main/tagged-handoff/relay-journal.mjs';
@@ -17,8 +20,9 @@ const workLimits = { approvalMs: 15_000, operationMs: 3_000, observations: 1, ob
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'dosai-tagged-relay.'));
   const journalPath = join(root, 'relay.sqlite');
+  const fixturePath = join(root, 'fixture.sqlite');
   const journal = openJournal(journalPath);
-  const fixtureJournal = openJournal(join(root, 'fixture.sqlite'));
+  const fixtureJournal = openJournal(fixturePath);
   const journals = [journal, fixtureJournal];
   t.after(() => {
     for (const item of journals) item.close();
@@ -38,12 +42,20 @@ function setup(t) {
     async approve() { return true; },
     ...overrides,
   });
-  const reopen = () => {
+  const reopen = (overrides = {}) => {
     const fresh = openJournal(journalPath);
     journals.push(fresh);
-    return build({ journal: fresh });
+    return build({ journal: fresh, ...overrides });
   };
-  return { build, effects, fixtureJournal, journal, reopen, transport };
+  return { build, effects, fixtureJournal, fixturePath, journal, journalPath, reopen, transport };
+}
+
+function holdReader(t, file) {
+  const reader = new DatabaseSync(file, { readOnly: true });
+  t.after(() => reader.close());
+  reader.exec('BEGIN');
+  reader.prepare('SELECT MAX(revision) FROM checkpoints').get();
+  return () => reader.exec('ROLLBACK');
 }
 
 test('the tagged assignment and audit complete with the new fixture', async t => {
@@ -101,6 +113,7 @@ for (const [label, payload] of [
     assert.equal(relay.view().status, 'blocked');
     const saved = h.journal.read();
     assert.equal(saved.state.reason, 'INVALID_OBSERVATION');
+    assert.equal(saved.state.pending.kind, 'audit');
     assert.deepEqual(saved.state.receipts.map(receipt => receipt.kind), ['assign']);
     assert.deepEqual(h.effects.map(ticket => ticket.kind), ['assign', 'audit']);
     assert.deepEqual(h.fixtureJournal.read().state.sheets, []);
@@ -108,6 +121,162 @@ for (const [label, payload] of [
     assert.deepEqual(h.journal.read(), saved);
   });
 }
+
+test('a brief reader lock clears within SQLite’s wait and the assignment is performed once', { timeout: 5_000 }, async t => {
+  const h = setup(t);
+  const release = new Int32Array(new SharedArrayBuffer(4));
+  const relay = h.build({ transport: {
+    ...h.transport,
+    async perform(ticket, signal) {
+      const reply = await h.transport.perform(ticket, signal);
+      if (ticket.kind === 'assign') {
+        const reader = new Worker(`
+          const { DatabaseSync } = require('node:sqlite');
+          const { parentPort, workerData } = require('node:worker_threads');
+          const db = new DatabaseSync(workerData.file, { readOnly: true });
+          try {
+            db.exec('BEGIN');
+            db.prepare('SELECT MAX(revision) FROM checkpoints').get();
+            const release = new Int32Array(workerData.release);
+            parentPort.postMessage('locked');
+            Atomics.wait(release, 0, 0, 4000);
+            Atomics.wait(release, 0, 1, 25);
+          } finally {
+            db.close();
+          }
+        `, { eval: true, workerData: { file: h.journalPath, release: release.buffer } });
+        t.after(() => reader.terminate());
+        await once(reader, 'message');
+        Atomics.store(release, 0, 1);
+        Atomics.notify(release, 0);
+      }
+      return reply;
+    },
+  } });
+  await relay.start();
+  assert.equal(relay.view().status, 'complete');
+  assert.deepEqual(h.effects.map(ticket => ticket.kind), stages);
+});
+
+for (const afterEffect of [false, true]) {
+  const stage = afterEffect ? 'after receiving the audit reply' : 'before the audit starts';
+  test('a busy checkpoint ' + stage + ' holds with a distinct reason and resumes without replay', async t => {
+    const h = setup(t);
+    const reader = new DatabaseSync(h.journalPath, { readOnly: true });
+    t.after(() => reader.close());
+    let injected = false;
+    let approvals = 0;
+    const approve = async () => { approvals += 1; return true; };
+    const relay = h.build({
+      approve,
+      journal: {
+        read: h.journal.read,
+        append(previous, state) {
+          const atBoundary = afterEffect ? state.receipts.length === 2 : state.pending?.kind === 'audit';
+          if (injected || !atBoundary) return h.journal.append(previous, state);
+          injected = true;
+          reader.exec('BEGIN');
+          try {
+            assert.equal(reader.prepare('SELECT MAX(revision) AS revision FROM checkpoints').get().revision, previous);
+            return h.journal.append(previous, state);
+          } finally {
+            reader.exec('ROLLBACK');
+          }
+        },
+      },
+    });
+    await relay.start();
+    const held = h.journal.read().state;
+    assert.equal(held.status, 'held');
+    assert.equal(held.reason, 'SQLITE_BUSY');
+    assert.match(relay.view().phase, /SQLite journal is busy/);
+    assert.equal(relay.view().canResume, true);
+    assert.equal(held.pending?.kind, afterEffect ? 'audit' : undefined);
+    assert.deepEqual(h.effects.map(ticket => ticket.kind), afterEffect ? ['assign', 'audit'] : ['assign']);
+    assert.equal(approvals, 1);
+
+    const reopened = h.reopen({ approve });
+    assert.match(reopened.view().phase, /SQLite journal is busy/);
+    assert.equal(reopened.view().canResume, true);
+    await reopened.resume();
+    assert.equal(approvals, 2);
+    assert.equal(reopened.view().status, 'complete');
+    assert.deepEqual(h.effects.map(ticket => ticket.kind), stages);
+    assert.equal(h.journal.read().state.receipts[1].via, afterEffect ? 'readback' : 'first-attempt');
+  });
+}
+
+test('a busy first checkpoint starts no actions and retains no approval', async t => {
+  const h = setup(t);
+  const release = holdReader(t, h.journalPath);
+  const relay = h.build();
+  await relay.start();
+  assert.equal(relay.view().status, 'blocked');
+  assert.match(relay.view().phase, /SQLite journal is busy/);
+  assert.equal(relay.view().canStart, false);
+  assert.equal(relay.view().canResume, false);
+  assert.equal(h.journal.read().revision, 0);
+  assert.deepEqual(h.effects, []);
+  release();
+  relay.stop();
+  assert.equal(relay.view().status, 'idle');
+  assert.equal(h.journal.read().revision, 0);
+});
+
+test('a busy fixture journal cannot trigger a resend when approved readback finds no saved result', async t => {
+  const h = setup(t);
+  const relay = h.build({ transport: {
+    ...h.transport,
+    async perform(ticket, signal) {
+      if (ticket.kind !== 'write') return h.transport.perform(ticket, signal);
+      const release = holdReader(t, h.fixturePath);
+      try {
+        return await h.transport.perform(ticket, signal);
+      } finally {
+        release();
+      }
+    },
+  } });
+  await relay.start();
+  assert.equal(h.journal.read().state.reason, 'SQLITE_BUSY');
+  assert.equal(h.journal.read().state.pending.kind, 'write');
+  await relay.resume();
+  assert.equal(h.journal.read().state.reason, 'DELIVERY_UNCONFIRMED');
+  assert.deepEqual(h.effects.map(ticket => ticket.kind), ['assign', 'audit', 'write']);
+  assert.deepEqual(h.fixtureJournal.read().state.sheets, []);
+});
+
+test('Stop fences a late reply even while the Stop checkpoint is locked', async t => {
+  const h = setup(t);
+  const pending = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const relay = h.build({ transport: {
+    ...h.transport,
+    perform(ticket, signal) {
+      if (ticket.kind !== 'audit') return h.transport.perform(ticket, signal);
+      h.effects.push(ticket);
+      pending.resolve(ticket);
+      return response.promise;
+    },
+  } });
+  const job = relay.start();
+  const ticket = await Promise.race([
+    pending.promise, job.then(() => { throw new Error('Relay ended before exercising Stop'); }),
+  ]);
+  const release = holdReader(t, h.journalPath);
+  const lastCheckpoint = h.journal.read();
+  relay.stop();
+  assert.equal(relay.view().status, 'blocked');
+  assert.match(relay.view().phase, /SQLite journal is busy/);
+  assert.equal(relay.view().canResume, false);
+  response.resolve(observation(ticket, 'confirmed', audit));
+  await job;
+  assert.deepEqual(h.journal.read(), lastCheckpoint);
+  release();
+  relay.stop();
+  assert.equal(h.reopen().view().status, 'stopped');
+  assert.deepEqual(h.effects.map(effect => effect.kind), ['assign', 'audit']);
+});
 
 for (const [phase, retained] of [['audit', 1], ['follow', 4]]) {
   test('Stop fences an otherwise valid late ' + phase + ' response and survives reopen', async t => {
