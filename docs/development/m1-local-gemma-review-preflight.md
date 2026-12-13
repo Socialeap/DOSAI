@@ -56,8 +56,8 @@ enforces the network- and write-denied sandbox before running the pinned CLI.
 It requires the local M1 console user to start the one-run command from
 Terminal. Run it under the shared workload gate. A fresh native dialog shows the
 scope and full plan digest. **Deny** is the default. Approval permits one
-bounded request for the synthetic fixture. Control-C stops the attempt. A
-denial, timeout, failed containment check, or wrong reply ends the attempt.
+bounded request for the synthetic fixture. Control-C stops the attempt. After preflight, a private marker consumes the staged attempt before the dialog.
+A denial, timeout, failed containment check, or wrong reply ends it.
 There is no retry or provider fallback.
 
 Start with `--probe-only` and the published archive. This mode checks the model

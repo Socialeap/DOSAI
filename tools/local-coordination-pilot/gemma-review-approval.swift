@@ -18,7 +18,7 @@ app.setActivationPolicy(.regular)
 let alert = NSAlert()
 alert.messageText = "Approve one local Gemma review?"
 alert.informativeText = """
-The M1 will run Gemma 4 once against the synthetic first-or-zero coverage sample. Network access and filesystem writes are denied. The maximum external cost is $0. The request is capped at 64 generated tokens and 60 seconds. It returns a synthetic coverage result.
+The M1 will run Gemma 4 once against the synthetic first-or-zero coverage sample. The model process cannot use the network or write files. The maximum external cost is $0. The request is capped at 64 generated tokens and 60 seconds. It returns a synthetic coverage result.
 
 Plan SHA-256
 \(arguments[1])

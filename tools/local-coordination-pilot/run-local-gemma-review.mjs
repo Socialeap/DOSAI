@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, mkdtemp, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants, lstat, mkdtemp, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -60,7 +60,12 @@ async function run() {
   if ((await exec('/usr/sbin/sysctl', ['-n', 'hw.model'])).stdout.trim() !== 'Macmini9,1') {
     throw new Error('This reviewer is scoped to the M1 Mac mini.');
   }
+  const stage = dirname(archive);
   if (mode === '--one-native-approved-review') {
+    const info = await lstat(stage);
+    if (!/^\/private\/tmp\/dosai-gemma-pilot\.[a-zA-Z0-9]+$/.test(stage) ||
+        !info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700 ||
+        await realpath(stage) !== stage) throw new Error('Use the staged private M1 pilot directory.');
     const consoleUser = (await exec('/usr/bin/stat', ['-f', '%Su', '/dev/console'])).stdout.trim();
     if (!process.stdin.isTTY || !process.stdout.isTTY || Boolean(process.env.SSH_CONNECTION) ||
         Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
@@ -125,6 +130,13 @@ async function run() {
       return;
     }
 
+    cancelled.signal.throwIfAborted();
+    try {
+      await writeFile(join(stage, 'attempt-used'), gemmaPlanSha256 + '\n', { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('This staged Gemma review attempt is already used.');
+      throw error;
+    }
     cancelled.signal.throwIfAborted();
     review = createBoundedGemmaReview({
       async confirm(_plan, planSha256, signal) {
