@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, lstat, mkdtemp, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, constants, lstat, mkdtemp, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { createBoundedGemmaReview, gemmaPlanSha256, gemmaReviewPlan } from './gemma-review-preflight.mjs';
+import { createBoundedGemmaReview, gemmaPlanSha256, gemmaReviewPlan, requireGemmaMemory } from './gemma-review-preflight.mjs';
 
 const exec = promisify(execFile);
 const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
@@ -14,6 +14,15 @@ const assetBytes = 17_281_988;
 const swift = fileURLToPath(new URL('./gemma-review-approval.swift', import.meta.url));
 const plan = gemmaReviewPlan;
 const noNetwork = '(version 1) (allow default) (deny network*)';
+const cloneModel = [
+  'import ctypes, os, sys',
+  'clone = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).clonefile',
+  'clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]',
+  'clone.restype = ctypes.c_int',
+  'if clone(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0) != 0:',
+  '    error = ctypes.get_errno()',
+  '    raise OSError(error, os.strerror(error))',
+].join('\n');
 const canaries = [
   'import errno, os, socket, sys',
   'def deny(callback):',
@@ -33,6 +42,10 @@ const canaries = [
   '    if model.read(4) != b"GGUF": raise RuntimeError("Unexpected model header")',
 ].join('\n');
 
+function fileIdentity(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.nlink].join(':');
+}
+
 async function fingerprint(path, expectedSize, copyTo) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -51,22 +64,19 @@ async function fingerprint(path, expectedSize, copyTo) {
       for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
     }
     const after = await file.stat({ bigint: true });
-    if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
+    if (fileIdentity(after) !== fileIdentity(before)) {
       throw new Error('Gemma input changed during verification.');
     }
-    return hash.digest('hex');
+    return { digest: hash.digest('hex'), identity: fileIdentity(after) };
   } finally {
     await file.close();
   }
 }
 
-async function memoryReady() {
+async function memoryReady(phase) {
   const { stdout } = await exec('/usr/bin/memory_pressure', ['-Q'], { timeout: 5_000 });
   const level = await exec('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeout: 5_000 });
-  const available = Number(stdout.match(/System-wide memory free percentage: (\d+)%/)?.[1]);
-  if (!(available >= 70) || level.stdout.trim() !== '1') {
-    throw new Error('The M1 does not meet the Gemma memory gate.');
-  }
+  requireGemmaMemory(stdout, level.stdout, phase);
 }
 
 async function run() {
@@ -90,22 +100,21 @@ async function run() {
         Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
       throw new Error('The one-run approval must be opened from Terminal in the local M1 desktop login.');
     }
-    await memoryReady();
+    await memoryReady('before preflight');
   }
 
   const home = await realpath(homedir());
   const models = join(home, '.ollama', 'models');
-  const model = join(models, 'blobs', 'sha256-' + plan.modelSha256);
+  const sourceModel = join(models, 'blobs', 'sha256-' + plan.modelSha256);
   const manifest = join(models, 'manifests', 'registry.ollama.ai', 'library', 'gemma4', 'latest');
-  if (!/^\/[a-zA-Z0-9._/-]+$/.test(home) || await realpath(model) !== model) {
+  if (!/^\/[a-zA-Z0-9._/-]+$/.test(home) || await realpath(sourceModel) !== sourceModel) {
     throw new Error('The Gemma model must use the pinned local file path.');
   }
-  if (await fingerprint(manifest) !== plan.manifestSha256 ||
-      await fingerprint(model, plan.modelBytes) !== plan.modelSha256) {
-    throw new Error('The local Gemma fingerprint does not match the approved candidate.');
+  if ((await fingerprint(manifest)).digest !== plan.manifestSha256) {
+    throw new Error('The local Gemma manifest does not match the approved candidate.');
   }
-
   const root = await mkdtemp('/private/tmp/dosai-gemma-review.');
+  const model = join(root, 'review-model.gguf');
   const vettedArchive = join(root, asset);
   const runner = join(root, 'llama-b13171', 'llama-completion');
   const approval = join(root, 'approval');
@@ -125,18 +134,27 @@ async function run() {
   try {
     await mkdir(empty, { mode: 0o700 });
     await mkdir(temp, { mode: 0o700 });
-    if (await fingerprint(archive, assetBytes, vettedArchive) !== plan.archiveSha256) {
+    const sandbox = '/usr/bin/sandbox-exec';
+    const options = { env, cwd: root, timeout: 5_000, maxBuffer: 4096 };
+    try {
+      await exec(sandbox, ['-p', noNetwork, '/usr/bin/python3', '-I', '-c', cloneModel, sourceModel, model], options);
+    } catch {
+      throw new Error('The M1 could not make a private copy-on-write Gemma snapshot.');
+    }
+    await chmod(model, 0o400);
+    const verifiedModel = await fingerprint(model, plan.modelBytes);
+    if (verifiedModel.digest !== plan.modelSha256) {
+      throw new Error('The private Gemma snapshot does not match the approved model fingerprint.');
+    }
+    if ((await fingerprint(archive, assetBytes, vettedArchive)).digest !== plan.archiveSha256) {
       throw new Error('The standalone runner archive does not match the published checksum.');
     }
     await exec('/usr/bin/tar', ['-xzf', vettedArchive, '-C', root, 'llama-b13171'], { env, cwd: root, timeout: 20_000 });
-    if (await fingerprint(runner) !== plan.runnerSha256) throw new Error('Unexpected standalone runner.');
+    if ((await fingerprint(runner)).digest !== plan.runnerSha256) throw new Error('Unexpected standalone runner.');
     await writeFile(profile, [
       '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny process-fork)',
       '(deny file-read* (subpath ' + JSON.stringify(home) + '))',
-      '(allow file-read* (literal ' + JSON.stringify(model) + '))',
     ].join('\n'), { mode: 0o600, flag: 'wx' });
-    const options = { env, cwd: root, timeout: 5_000, maxBuffer: 4096 };
-    const sandbox = '/usr/bin/sandbox-exec';
     await exec(sandbox, ['-f', profile, '/usr/bin/python3', '-I', '-c', canaries, model, manifest], options);
     await exec(sandbox, ['-p', noNetwork, '/usr/bin/swiftc', '-swift-version', '6', swift, '-o', approval], {
       ...options, timeout: 30_000,
@@ -154,6 +172,7 @@ async function run() {
       return;
     }
 
+    await memoryReady('before native approval');
     cancelled.signal.throwIfAborted();
     try {
       await writeFile(join(stage, 'attempt-used'), gemmaPlanSha256 + '\n', { flag: 'wx', mode: 0o600 });
@@ -162,6 +181,7 @@ async function run() {
       throw error;
     }
     cancelled.signal.throwIfAborted();
+    let modelLaunchAttempted = false;
     review = createBoundedGemmaReview({
       async confirm(_plan, planSha256, signal) {
         const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
@@ -170,12 +190,14 @@ async function run() {
         return reply.stdout.trim();
       },
       async complete(request) {
-        if (await fingerprint(model, plan.modelBytes) !== plan.modelSha256) {
-          throw new Error('The local Gemma model changed after approval.');
+        const current = await lstat(model, { bigint: true });
+        if (!current.isFile() || fileIdentity(current) !== verifiedModel.identity) {
+          throw new Error('The private Gemma snapshot changed after preflight.');
         }
-        await memoryReady();
-        request.signal.throwIfAborted();
         await writeFile(prompt, request.prompt, { mode: 0o600, flag: 'wx' });
+        await memoryReady('before model launch');
+        request.signal.throwIfAborted();
+        modelLaunchAttempted = true;
         const reply = await exec('/usr/bin/sandbox-exec', [
           '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
           '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
@@ -190,9 +212,9 @@ async function run() {
     let result;
     try {
       const completed = await review.run();
-      result = { status: 'COMPLETED', ...completed };
+      result = { status: 'COMPLETED', modelLaunchAttempted, ...completed };
     } catch (error) {
-      const held = { status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256 };
+      const held = { status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted };
       await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
       throw error;
     }

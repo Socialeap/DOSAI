@@ -48,6 +48,8 @@ export const gemmaReviewPlan = Object.freeze({
   maxReplyBytes: 512,
   timeoutMs: 60_000,
   approvalWindowMs: 60_000,
+  minFreeMemoryPercent: 70,
+  kernelPressureLevel: 1,
   maxRequests: 1,
   maxExternalCostCents: 0,
   tools: false,
@@ -56,6 +58,19 @@ export const gemmaReviewPlan = Object.freeze({
 });
 
 export const gemmaPlanSha256 = digest(JSON.stringify(gemmaReviewPlan));
+
+export function requireGemmaMemory(pressure, kernelLevel, phase) {
+  const percent = pressure.match(/System-wide memory free percentage: (\d+)%/)?.[1];
+  const level = kernelLevel.trim();
+  if (percent !== undefined && Number(percent) >= gemmaReviewPlan.minFreeMemoryPercent &&
+      Number(percent) <= 100 && level === String(gemmaReviewPlan.kernelPressureLevel)) return;
+  const observed = (percent !== undefined && Number(percent) <= 100) ? percent + '%' : 'unavailable';
+  const kernel = /^\d+$/.test(level) ? level : 'unavailable';
+  throw new Error(
+    `The M1 Gemma memory gate held ${phase}. Free-memory estimate ${observed}, kernel level ${kernel}. ` +
+    `Requires at least ${gemmaReviewPlan.minFreeMemoryPercent}% and kernel level ${gemmaReviewPlan.kernelPressureLevel}.`,
+  );
+}
 
 export function readGemmaFixtureOutcome(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > gemmaReviewPlan.maxReplyBytes) {

@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import {
   createBoundedGemmaReview, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
-  gemmaReviewPlan, readGemmaFixtureOutcome,
+  gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 
 const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
@@ -100,4 +100,15 @@ test('a failed completion consumes the attempt', async () => {
   });
   await assert.rejects(rehearsal.run(), /Offline test failure/);
   await assert.rejects(rehearsal.run(), /already used/);
+});
+
+
+test('Gemma memory gate preserves its threshold and reports the actual hold phase', () => {
+  const rating = percent => `System-wide memory free percentage: ${percent}%`;
+  assert.doesNotThrow(() => requireGemmaMemory(rating(70), '1\n', 'before native approval'));
+  assert.throws(() => requireGemmaMemory(rating(69), '1', 'before native approval'),
+    /before native approval.*69%.*level 1.*70%/);
+  assert.throws(() => requireGemmaMemory(rating(70), '2', 'before model launch'),
+    /before model launch.*70%.*level 2/);
+  assert.throws(() => requireGemmaMemory('', '', 'before preflight'), /unavailable.*unavailable/);
 });

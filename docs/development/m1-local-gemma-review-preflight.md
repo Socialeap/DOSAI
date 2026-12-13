@@ -51,12 +51,14 @@ coverage finding. The read-only probe validates the native dialog and checks the
 
 ## First-request gate
 
-The standalone launcher verifies the archived runner and exact model, then
+The standalone launcher verifies the archived runner and hashes a private
+copy-on-write model snapshot once before approval. The worker reads that
+snapshot with user home access denied. The launcher then
 enforces the network- and write-denied sandbox before running the pinned CLI.
 It requires the local M1 console user to start the one-run command from
 Terminal. Run it under the shared workload gate. A fresh native dialog shows the
 scope and full plan digest. **Deny** is the default. Approval permits one
-bounded request for the synthetic fixture. Control-C stops the attempt. After preflight, a private marker consumes the staged attempt before the dialog.
+bounded request for the synthetic fixture. Control-C stops the attempt. After preflight, the launcher checks memory before writing the one-use marker and opening the dialog. It checks memory again immediately before model launch. The approved plan requires at least 70% on the free-memory estimate and kernel pressure level 1.
 A denial, timeout, failed containment check, or wrong reply ends it.
 There is no retry or provider fallback.
 
@@ -65,7 +67,7 @@ and launcher and validates the native dialog binary without displaying it.
 Use `--one-native-approved-review` for the one-shot trial only after the
 probe and review gates pass. The launcher applies the sandbox to individual
 children because macOS rejected a nested sandbox. The trial prints a redacted coverage outcome.
-It does not record outcomes in DOSAI or dispatch a second review.
+The redacted receipt indicates whether a model launch was attempted. It does not record outcomes in DOSAI or dispatch a second review.
 
 This proof is bounded to the M1. Gmail, the live ledger, account settings and
 native-builder gates are outside its execution scope.
