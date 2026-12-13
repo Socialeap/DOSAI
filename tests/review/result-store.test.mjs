@@ -116,11 +116,15 @@ test('a locked result store leaves a report unrecorded and fences Stop before a 
 
   lock();
   await assert.rejects(engine.stop(ref(active)), /could not be saved/);
-  assert.equal((await engine.getSession()).status, 'stopped');
+  const unsaved = await engine.getSession();
+  assert.equal(unsaved.status, 'stopped');
+  assert.equal(unsaved.stopSaveFailure, 'retryable');
+  assert.deepEqual(unsaved.handoffs, []);
   await assert.rejects(engine.recordReport(second), /outstanding/);
   assert.equal(store.read().result.status, 'interrupted');
   reader.exec('ROLLBACK');
   const stopped = await engine.stop(ref(active));
+  assert.equal(stopped.stopSaveFailure, undefined);
   assert.equal(stopped.receipt.body.events.filter(event => event.type === 'stopped').length, 1);
   assert.equal(store.read().result.status, 'stopped');
 });
@@ -134,9 +138,14 @@ test('a stale window cannot overwrite a newer saved review result', async t => {
   await second.engine.recordReport(reportFor(newer, 'test-coverage'));
   const latest = second.store.read();
   await assert.rejects(first.engine.recordReport(reportFor(older, 'correctness')), /could not be saved/);
-  await assert.rejects(first.engine.stop(ref(older)), /could not be saved/);
+  await assert.rejects(first.engine.stop(ref(older)), /a newer review result exists/);
+  const conflicted = await first.engine.getSession();
+  assert.equal(conflicted.status, 'stopped');
+  assert.equal(conflicted.stopSaveFailure, 'conflict');
+  assert.deepEqual(conflicted.handoffs, []);
   await assert.rejects(first.engine.recordReport(reportFor(older, 'test-coverage')), /outstanding/);
   assert.deepEqual(second.store.read(), latest);
+  assert.equal((await first.engine.prepare(config)).status, 'awaiting-approval');
 });
 
 test('the store rejects persisted active state and unexpected authority fields', async t => {

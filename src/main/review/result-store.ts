@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { openJournal } from '../tagged-handoff/relay-journal.mjs';
-import { validateSavedReviewResult, type ReviewResultStore } from './session-engine.ts';
+import { ReviewResultConflict, validateSavedReviewResult, type ReviewResultStore } from './session-engine.ts';
 
 export function createReviewResultStore(userData: string): ReviewResultStore & { close(): void } {
   let journal: ReturnType<typeof openJournal> | undefined;
@@ -15,6 +15,9 @@ export function createReviewResultStore(userData: string): ReviewResultStore & {
       try {
         return open().append(revision, validateSavedReviewResult(result)).revision;
       } catch (cause) {
+        if (cause instanceof Error && cause.message === 'STALE_CHECKPOINT') {
+          throw new ReviewResultConflict('This result could not be saved because a newer review result exists.', { cause });
+        }
         throw new Error('This manual review result could not be saved on this Mac.', { cause });
       }
     },

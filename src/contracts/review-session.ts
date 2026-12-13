@@ -89,6 +89,7 @@ export interface ReviewSession {
   readonly handoffs: readonly ReviewHandoff[];
   readonly reports: readonly ReviewReport[];
   readonly receipt: ReviewReceipt;
+  readonly stopSaveFailure?: 'retryable' | 'conflict';
 }
 
 export interface SavedReviewResult {

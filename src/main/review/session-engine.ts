@@ -20,6 +20,7 @@ type Session = {
   events: ReviewEvent[];
   resultRevision: number;
   stopSaved?: boolean;
+  stopSaveFailure?: ReviewSession['stopSaveFailure'];
 };
 
 type Confirm = (plan: ReviewPlan) => Promise<boolean>;
@@ -28,6 +29,8 @@ export interface ReviewResultStore {
   read(): { revision: number; result: SavedReviewResult | null };
   save(revision: number, result: SavedReviewResult): number;
 }
+
+export class ReviewResultConflict extends Error {}
 
 async function sha256(value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -236,8 +239,14 @@ export class ReviewSessionEngine {
     }
     if (session.status === 'stopped' && !session.stopSaved) {
       // Fence approval and handoffs before attempting the durable Stop write.
-      this.saveResult(session, 'stopped', session.reports);
-      session.stopSaved = true;
+      try {
+        this.saveResult(session, 'stopped', session.reports);
+        session.stopSaved = true;
+        delete session.stopSaveFailure;
+      } catch (error) {
+        session.stopSaveFailure = error instanceof ReviewResultConflict ? 'conflict' : 'retryable';
+        throw error;
+      }
     }
     return this.snapshot(session);
   }
@@ -278,6 +287,7 @@ export class ReviewSessionEngine {
 
   private async snapshot(session: Session): Promise<ReviewSession> {
     this.expire(session);
+    const stopSaveFailure = session.stopSaveFailure;
     const reports = Object.freeze([...session.reports]);
     const body: ReviewReceipt['body'] = Object.freeze({
       version: 1,
@@ -291,12 +301,14 @@ export class ReviewSessionEngine {
     const digest = await sha256(body);
     this.expire(session);
     // A stop, reload, or newer transition can invalidate a snapshot during hashing.
-    if (this.current !== session || session.events.length !== body.events.length) {
+    if (this.current !== session || session.events.length !== body.events.length ||
+        stopSaveFailure !== session.stopSaveFailure) {
       throw new Error('This review changed before its receipt was available.');
     }
     return Object.freeze({
       plan: body.plan, status: body.status, handoffs: Object.freeze([...session.handoffs]),
       reports, receipt: Object.freeze({ body, sha256: digest }),
+      ...(stopSaveFailure === undefined ? {} : { stopSaveFailure }),
     });
   }
 }

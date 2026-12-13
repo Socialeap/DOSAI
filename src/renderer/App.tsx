@@ -124,12 +124,17 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
     return () => { cancelled = true; clearInterval(refresh); };
   }, [pending, busy, session]);
 
-  async function run(operation: () => Promise<ReviewSession>) {
+  async function run(operation: () => Promise<ReviewSession>, stoppedPlan?: ReviewSessionRef) {
     setBusy(true);
     setError('');
     try {
       setSession(await operation());
     } catch (reason) {
+      if (stoppedPlan) {
+        const latest = await window.dosai.review.getSession().catch(() => null);
+        setSession(latest && 'plan' in latest && latest.plan.sessionId === stoppedPlan.sessionId &&
+          latest.plan.planSha256 === stoppedPlan.planSha256 ? latest : null);
+      }
       setError(reason instanceof Error ? reason.message : 'The review action failed.');
     } finally {
       setBusy(false);
@@ -142,6 +147,11 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
 
   function refFor(plan: ReviewSessionRef): ReviewSessionRef {
     return { sessionId: plan.sessionId, planSha256: plan.planSha256 };
+  }
+
+  function stopReview(plan: ReviewSessionRef) {
+    const stoppedPlan = refFor(plan);
+    void run(() => window.dosai.review.stop(stoppedPlan), stoppedPlan);
   }
 
   return (
@@ -212,7 +222,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
             {pending && session && (
               <p className="hint">Approval expires at {new Date(session.plan.approvalExpiresAt).toLocaleTimeString()}.</p>
             )}
-            {locked && session && (
+            {session && (locked || session.stopSaveFailure === 'retryable') && (
               <div className="actions">
                 {pending && (
                   <button className="primary" disabled={busy} type="button"
@@ -221,7 +231,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
                   </button>
                 )}
                 <button type="button" disabled={busy}
-                  onClick={() => void run(() => window.dosai.review.stop(refFor(session.plan)))}>Stop review</button>
+                  onClick={() => stopReview(session.plan)}>{locked ? 'Stop review' : 'Retry saving Stop'}</button>
               </div>
             )}
           </section>
