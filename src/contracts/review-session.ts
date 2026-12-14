@@ -101,11 +101,18 @@ export interface SavedReviewResult {
 
 export type ReviewSnapshot = ReviewSession | SavedReviewResult;
 
+export interface SavedGemmaFixture {
+  readonly receiptSha256: string;
+  readonly findings: 1;
+}
+
 export interface ReviewBridge {
   getSession(): Promise<ReviewSnapshot | null>;
   prepare(config: ReviewConfig): Promise<ReviewSession>;
   requestApproval(ref: ReviewSessionRef): Promise<ReviewSession>;
   recordReport(report: ReviewReportInput): Promise<ReviewSession>;
   importReports(ref: ReviewSessionRef): Promise<ReviewSession>;
+  getGemmaFixture(): Promise<SavedGemmaFixture | null>;
+  importGemmaFixture(): Promise<SavedGemmaFixture | null>;
   stop(ref: ReviewSessionRef): Promise<ReviewSession>;
 }

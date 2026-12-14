@@ -1,7 +1,8 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 
 import { REVIEW_IPC } from '../../contracts/ipc.ts';
-import type { ReviewPlan, ReviewSnapshot } from '../../contracts/review-session';
+import type { ReviewPlan, ReviewSnapshot, SavedGemmaFixture } from '../../contracts/review-session';
+import type { createGemmaFixtureStore } from '../review/gemma-fixture-store.ts';
 import { ReviewSessionEngine, type ReviewResultStore } from '../review/session-engine.ts';
 import { isTrustedIpcSender } from '../security/application-policy.ts';
 
@@ -32,25 +33,30 @@ async function confirmReview(window: BrowserWindow, plan: ReviewPlan): Promise<b
   return !window.isDestroyed() && response === 1;
 }
 
-async function selectReportFile(window: BrowserWindow): Promise<string | null> {
+async function selectReportFile(window: BrowserWindow, gemma = false): Promise<string | null> {
   if (window.isDestroyed() || !window.isFocused() || !window.isVisible()) {
     throw new Error('Report import requires the focused DOSAI window.');
   }
   const { canceled, filePaths } = await dialog.showOpenDialog(window, {
-    title: 'Import both DOSAI reports',
-    buttonLabel: 'Import reports',
+    title: gemma ? 'Import a Gemma synthetic review receipt' : 'Import both DOSAI reports',
+    buttonLabel: gemma ? 'Import receipt' : 'Import reports',
     properties: ['openFile', 'noResolveAliases'],
-    filters: [{ name: 'DOSAI review reports', extensions: ['dosai-review'] }],
+    filters: gemma ? [{ name: 'Gemma receipt', extensions: ['json'] }]
+      : [{ name: 'DOSAI review reports', extensions: ['dosai-review'] }],
   });
   if (canceled) return null;
   if (filePaths.length !== 1 || window.isDestroyed()) throw new Error('Select one DOSAI review report file.');
   return filePaths[0] ?? null;
 }
 
-type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) => Promise<ReviewSnapshot | null>;
+type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) =>
+  Promise<ReviewSnapshot | SavedGemmaFixture | null>;
 
-export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultStore): void {
+export function registerReviewIpc(
+  isPackaged: boolean, results?: ReviewResultStore, gemma?: ReturnType<typeof createGemmaFixtureStore>,
+): void {
   const sessions = new WeakMap<BrowserWindow, ReviewSessionEngine>();
+  const gemmaImports = new WeakMap<BrowserWindow, symbol>();
 
   function engineFor(owner: BrowserWindow): ReviewSessionEngine {
     const existing = sessions.get(owner);
@@ -59,7 +65,10 @@ export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultSto
     const engine = new ReviewSessionEngine(undefined, undefined, results);
     sessions.set(owner, engine);
     owner.once('closed', () => engine.clear());
-    owner.webContents.on('render-process-gone', () => engine.clear());
+    owner.webContents.on('render-process-gone', () => {
+      gemmaImports.delete(owner);
+      engine.clear();
+    });
     return engine;
   }
 
@@ -90,5 +99,23 @@ export function registerReviewIpc(isPackaged: boolean, results?: ReviewResultSto
   handle(REVIEW_IPC.recordReport, 1, (engine, _owner, input) => engine.recordReport(input));
   handle(REVIEW_IPC.importReports, 1, (engine, owner, input) =>
     engine.importReports(input, () => selectReportFile(owner)));
-  handle(REVIEW_IPC.stop, 1, (engine, _owner, input) => engine.stop(input));
+  handle(REVIEW_IPC.getGemmaFixture, 0, async () => gemma?.get() ?? null);
+  handle(REVIEW_IPC.importGemmaFixture, 0, async (_engine, owner) => {
+    if (!gemma) throw new Error('The Gemma receipt store is unavailable.');
+    if (gemmaImports.has(owner)) throw new Error('A Gemma receipt is already being selected.');
+    const operation = Symbol();
+    gemmaImports.set(owner, operation);
+    const isCurrent = () => !owner.isDestroyed() && gemmaImports.get(owner) === operation;
+    try {
+      const path = await selectReportFile(owner, true);
+      if (!isCurrent()) throw new Error('The Gemma receipt import was canceled.');
+      return path === null ? gemma.get() : await gemma.import(path, isCurrent);
+    } finally {
+      if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
+    }
+  });
+  handle(REVIEW_IPC.stop, 1, (engine, owner, input) => {
+    gemmaImports.delete(owner);
+    return engine.stop(input);
+  });
 }
