@@ -9,9 +9,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { DOSAI_REVIEW_SAMPLE as sample } from '../../src/contracts/review-session.ts';
+import { createGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { createGemmaAssignmentStore } from '../../src/main/review/gemma-assignment-store.ts';
 import { createGemmaFixtureStore } from '../../src/main/review/gemma-fixture-store.ts';
 import { createReviewResultStore } from '../../src/main/review/result-store.ts';
 import { createReviewSummary } from '../../src/renderer/review-summary.ts';
+import { createBoundedGemmaReview, gemmaPlanSha256 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 import { writeFixtureReportPair } from '../fixtures/review/offline-report-pair.mjs';
 import { browserWindows, confirmation, fileSelection, renderer } from './review-electron-fixture.mjs';
 
@@ -223,4 +226,89 @@ test('a local Gemma receipt stays synthetic, fences late selection, and survives
   const readback = await fresh.getSession();
   assert.equal(readback.status, 'stopped');
   assert.deepEqual(readback.reports, []);
+});
+
+test('an approved Gemma assignment admits only its own one-shot finding and restores it after reopen', async t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'dosai-offline-gemma-assignment-'));
+  const assignments = createGemmaAssignmentStore(root);
+  let reopened;
+  t.after(() => {
+    assignments.close();
+    reopened?.close();
+    rmSync(root, { recursive: true });
+  });
+  registerReviewIpc(true, undefined, undefined, assignments);
+  const owner = openWindow();
+  const review = createReviewBridge();
+  confirmation.respond = () => ({ response: 0 });
+  assert.equal(await review.issueGemmaAssignment(), null);
+  confirmation.respond = (window, options) => {
+    assert.equal(window, owner);
+    assert.equal(options.defaultId, 0);
+    assert.match(options.detail, /separate local approval/);
+    return { response: 1 };
+  };
+  const { assignment: first } = await review.issueGemmaAssignment();
+  const picker = Promise.withResolvers();
+  fileSelection.respond = () => picker.promise;
+  const late = review.importGemmaAssignment(first.assignmentSha256);
+  assert.equal((await review.stopGemmaAssignment(first.assignmentSha256)).status, 'stopped');
+  picker.resolve({ canceled: false, filePaths: [join(root, 'late.json')] });
+  await assert.rejects(late, /canceled/);
+  const { assignment } = await review.issueGemmaAssignment();
+  assert.notEqual(first.assignmentId, assignment.assignmentId);
+  assert.notEqual(first.assignmentSha256, assignment.assignmentSha256);
+  await assert.rejects(review.importGemmaAssignment(first.assignmentSha256), /exact Gemma assignment/);
+
+  assert.throws(() => createBoundedGemmaReview({
+    assignment: { ...assignment, assignmentId: first.assignmentId },
+    confirm: () => assert.fail('Tampered assignment reached approval'),
+    complete: () => assert.fail('Tampered assignment reached completion'),
+  }), /does not match its plan/);
+  const denied = createBoundedGemmaReview({
+    assignment,
+    confirm: async () => gemmaPlanSha256,
+    complete: () => assert.fail('Generic plan approval reached completion'),
+  });
+  await assert.rejects(denied.run(), /exact Gemma plan/);
+  const job = createBoundedGemmaReview({
+    assignment,
+    confirm: async (_plan, digest) => {
+      assert.equal(digest, assignment.assignmentSha256);
+      return digest;
+    },
+    complete: async () => Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}'),
+  });
+  const result = {
+    status: 'COMPLETED', modelLaunchAttempted: true,
+    ...await job.run(), workerIO: { stdoutBytes: 56, stderrBytes: 0 },
+  };
+  const other = createGemmaAssignment();
+  const path = join(root, 'receipt.json');
+  fileSelection.respond = () => ({ canceled: false, filePaths: [path] });
+  for (const wrong of [
+    { ...result, assignmentId: other.assignmentId },
+    { ...result, assignmentSha256: other.assignmentSha256 },
+    { ...result, assignmentId: undefined, assignmentSha256: undefined },
+    { ...result, planSha256: '0'.repeat(64) },
+  ]) {
+    writeFileSync(path, JSON.stringify(wrong));
+    await assert.rejects(review.importGemmaAssignment(assignment.assignmentSha256), /exact Gemma assignment/);
+    assert.equal((await review.getGemmaAssignment()).status, 'awaiting-result');
+  }
+  writeFileSync(path, JSON.stringify(result));
+  const completed = await review.importGemmaAssignment(assignment.assignmentSha256);
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.receipt.findings, 1);
+  assert.deepEqual(completed.assignment, assignment);
+  await assert.rejects(review.importGemmaAssignment(assignment.assignmentSha256), /awaiting a result/);
+  assert.equal(await review.getSession(), null);
+  unlinkSync(path);
+  owner.emit('closed');
+  assignments.close();
+
+  reopened = createGemmaAssignmentStore(root);
+  registerReviewIpc(true, undefined, undefined, reopened);
+  openWindow();
+  assert.deepEqual(await createReviewBridge().getGemmaAssignment(), completed);
 });

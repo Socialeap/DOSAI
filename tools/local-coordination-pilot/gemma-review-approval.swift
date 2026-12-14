@@ -20,7 +20,7 @@ alert.messageText = "Approve one local Gemma review?"
 alert.informativeText = """
 The M1 will run Gemma 4 once against the synthetic first-or-zero coverage sample. The model process cannot use the network or write files. The maximum external cost is $0. The request is capped at 64 generated tokens and 60 seconds. It returns a synthetic coverage result.
 
-Plan SHA-256
+Approval SHA-256
 \(arguments[1])
 
 Choose Deny to cancel. To stop after approval, press Control-C in Terminal.
