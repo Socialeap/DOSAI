@@ -89,6 +89,17 @@ export function createCodexGemmaFixture(root, { codex, gemma, confirm, publish =
     const { signal } = controller;
     let revision = 0;
     const assignment = Object.freeze(createGemmaAssignment());
+    // Another window (even in a different process) can commit Stop while
+    // this owner awaits a port that never replies. Only the owner can abort
+    // its streams and worker signal. Unreadable custody also fails closed.
+    const watch = setInterval(() => {
+      try {
+        requireCurrent();
+      } catch {
+        controller.abort();
+        clearInterval(watch);
+      }
+    }, 25);
     function requireCurrent() {
       signal.throwIfAborted();
       if (journal.read().revision !== revision) throw new Error('Handoff changed.');
@@ -182,6 +193,7 @@ export function createCodexGemmaFixture(root, { codex, gemma, confirm, publish =
     } catch {
       held = true;
     } finally {
+      clearInterval(watch);
       active = undefined;
     }
     return notify();

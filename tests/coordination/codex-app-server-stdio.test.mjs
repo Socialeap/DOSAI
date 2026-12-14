@@ -327,6 +327,32 @@ test('Stop fences an unresponsive reviewer and ignores a matching late reply acr
   assert.equal(requests.length, 1);
 });
 
+test('a second window cancels the active owner without a reply', { timeout: 2000 }, async t => {
+  for (const phase of ['assignment', 'review', 'received']) {
+    const waiting = Promise.withResolvers();
+    const { session, start, channels, requests } = pilot(t, {
+      reply(field, id) {
+        if (field === phase) { waiting.resolve(); return null; }
+        return { [field]: id };
+      },
+      review(valid) {
+        if (phase !== 'review') return valid;
+        waiting.resolve();
+        return new Promise(() => {});
+      },
+    });
+    const observer = start();
+    const run = session.run();
+    await waiting.promise;
+    const stopped = observer.stop();
+    assert.equal(stopped.phase, 'stopped');
+    assert.deepEqual(await run, stopped);
+    if (phase === 'review') assert.equal(requests[0].request.signal.aborted, true);
+    assert.ok(channels.every(x => x.input.destroyed && x.output.destroyed));
+    assert.equal(stopped.finding, phase === 'received' ? gap : null);
+  }
+});
+
 test('Stop during an unconfirmed lead turn closes both streams and keeps any accepted finding', async t => {
   for (const field of ['assignment', 'received']) {
     const sent = Promise.withResolvers();
