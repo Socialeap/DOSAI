@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { SavedGemmaFixture } from '../contracts/review-session';
+import { GemmaAssignmentPanel } from './GemmaAssignmentPanel';
 
 export function GemmaFixturePanel() {
   const [receipt, setReceipt] = useState<SavedGemmaFixture | null>(null);
@@ -42,6 +43,7 @@ export function GemmaFixturePanel() {
         <button type="button" disabled={busy} onClick={() => void importReceipt()}>Import Gemma receipt</button>
       )}
       {error && <p className="error" role="alert">{error}</p>}
+      <GemmaAssignmentPanel />
     </section>
   );
 }

@@ -6,6 +6,9 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
+import { readLocalReviewFile } from '../../src/main/review/report-intake.ts';
 import {
   createBoundedGemmaReview, gemmaFailureSummary, gemmaLayoutFailure, gemmaPlanSha256,
   gemmaReplySchema, gemmaReviewPlan, requireGemmaMemory,
@@ -114,7 +117,8 @@ export async function requireGemmaStage(stage) {
 async function run() {
   const [mode, archive, ...extra] = process.argv.slice(2);
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
-      !['--probe-only', '--one-native-approved-review'].includes(mode) || extra.length !== 0 ||
+      !['--probe-only', '--one-native-approved-review', '--one-native-approved-assignment'].includes(mode) ||
+      extra.length !== 0 ||
       !archive || !isAbsolute(archive) || basename(archive) !== asset) {
     throw new Error('Use pinned Node on the M1 with an explicit mode and the pinned runner archive.');
   }
@@ -123,7 +127,7 @@ async function run() {
   }
   const stage = dirname(archive);
   await requireGemmaStage(stage);
-  if (mode === '--one-native-approved-review') {
+  if (mode !== '--probe-only') {
     const consoleUser = (await exec('/usr/bin/stat', ['-f', '%Su', '/dev/console'])).stdout.trim();
     if (!process.stdin.isTTY || !process.stdout.isTTY || Boolean(process.env.SSH_CONNECTION) ||
         Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
@@ -131,6 +135,13 @@ async function run() {
     }
     await memoryReady('before preflight');
   }
+  const assignment = mode === '--one-native-approved-assignment'
+    ? validateGemmaAssignment(parseStrictJsonBytes(await readLocalReviewFile(join(stage, 'assignment.json'), '.json')))
+    : undefined;
+  if (assignment && assignment.planSha256 !== gemmaPlanSha256) {
+    throw new Error('The Gemma assignment uses a different execution plan.');
+  }
+  const approvalSha256 = assignment?.assignmentSha256 ?? gemmaPlanSha256;
 
   const home = await realpath(homedir());
   const sourceModel = join(stage, plan.model);
@@ -205,7 +216,7 @@ async function run() {
     await exec(sandbox, ['-p', noNetwork, '/usr/bin/swiftc', '-swift-version', '6', swift, '-o', approval], {
       ...options, timeout: 30_000,
     });
-    await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', gemmaPlanSha256], options);
+    await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', approvalSha256], options);
     // Parsing device options can enumerate backends even when --version exits before model load.
     const version = await exec(sandbox, [
       '-f', profile, runner, ...plan.arguments, '--json-schema', gemmaReplySchema, '--version',
@@ -226,7 +237,7 @@ async function run() {
     await memoryReady('before native approval');
     cancelled.signal.throwIfAborted();
     try {
-      await writeFile(join(stage, 'attempt-used'), gemmaPlanSha256 + '\n', { flag: 'wx', mode: 0o600 });
+      await writeFile(join(stage, 'attempt-used'), approvalSha256 + '\n', { flag: 'wx', mode: 0o600 });
     } catch (error) {
       if (error.code === 'EEXIST') throw new Error('This staged Gemma review attempt is already used.');
       throw error;
@@ -235,6 +246,7 @@ async function run() {
     let modelLaunchAttempted = false;
     let workerIO;
     review = createBoundedGemmaReview({
+      assignment,
       async confirm(_plan, planSha256, signal) {
         const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
           ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
@@ -276,6 +288,7 @@ async function run() {
       const held = {
         status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted,
         failure: gemmaFailureSummary(error, modelLaunchAttempted), workerIO,
+        ...(assignment && { assignmentId: assignment.assignmentId, assignmentSha256: assignment.assignmentSha256 }),
       };
       await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
       throw error;

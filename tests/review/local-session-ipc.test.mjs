@@ -46,7 +46,9 @@ test('review IPC rejects unknown frames, extra arguments and cross-window plans'
   assert.deepEqual([...handlers.keys()], [
     'dosai:review:get-session', 'dosai:review:prepare', 'dosai:review:request-approval',
     'dosai:review:record-report', 'dosai:review:import-reports', 'dosai:review:get-gemma-fixture',
-    'dosai:review:import-gemma-fixture', 'dosai:review:stop',
+    'dosai:review:import-gemma-fixture', 'dosai:review:get-gemma-assignment',
+    'dosai:review:issue-gemma-assignment', 'dosai:review:import-gemma-assignment',
+    'dosai:review:stop-gemma-assignment', 'dosai:review:stop',
   ]);
   const trusted = makeWindow();
   const another = makeWindow();

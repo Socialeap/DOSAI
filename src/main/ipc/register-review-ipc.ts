@@ -1,7 +1,9 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 
 import { REVIEW_IPC } from '../../contracts/ipc.ts';
-import type { ReviewPlan, ReviewSnapshot, SavedGemmaFixture } from '../../contracts/review-session';
+import { createGemmaAssignment } from '../review/gemma-assignment.ts';
+import type { GemmaAssignmentState, ReviewPlan, ReviewSnapshot, SavedGemmaFixture } from '../../contracts/review-session';
+import type { createGemmaAssignmentStore } from '../review/gemma-assignment-store.ts';
 import type { createGemmaFixtureStore } from '../review/gemma-fixture-store.ts';
 import { ReviewSessionEngine, type ReviewResultStore } from '../review/session-engine.ts';
 import { isTrustedIpcSender } from '../security/application-policy.ts';
@@ -50,10 +52,11 @@ async function selectReportFile(window: BrowserWindow, gemma = false): Promise<s
 }
 
 type Handler = (engine: ReviewSessionEngine, owner: BrowserWindow, input: unknown) =>
-  Promise<ReviewSnapshot | SavedGemmaFixture | null>;
+  Promise<ReviewSnapshot | SavedGemmaFixture | GemmaAssignmentState | null>;
 
 export function registerReviewIpc(
   isPackaged: boolean, results?: ReviewResultStore, gemma?: ReturnType<typeof createGemmaFixtureStore>,
+  assignments?: ReturnType<typeof createGemmaAssignmentStore>,
 ): void {
   const sessions = new WeakMap<BrowserWindow, ReviewSessionEngine>();
   const gemmaImports = new WeakMap<BrowserWindow, symbol>();
@@ -113,6 +116,51 @@ export function registerReviewIpc(
     } finally {
       if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
     }
+  });
+  handle(REVIEW_IPC.getGemmaAssignment, 0, async () => assignments?.get() ?? null);
+  handle(REVIEW_IPC.issueGemmaAssignment, 0, async (_engine, owner) => {
+    if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
+    if (!owner.isFocused() || !owner.isVisible()) throw new Error('Assignment approval requires the focused DOSAI window.');
+    if (gemmaImports.has(owner)) throw new Error('A Gemma dialog is already open.');
+    const revision = assignments.prepareIssue();
+    const proposal = createGemmaAssignment();
+    const operation = Symbol();
+    gemmaImports.set(owner, operation);
+    try {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'question', title: 'Gemma assignment approval',
+        message: 'Issue one synthetic test-coverage assignment?',
+        detail: `Assignment ${proposal.assignmentId}\nSHA-256 ${proposal.assignmentSha256}\n\nThe M1 requires a separate local approval to run.`,
+        buttons: ['Deny', 'Issue assignment'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (owner.isDestroyed() || gemmaImports.get(owner) !== operation) {
+        throw new Error('The Gemma assignment approval was canceled.');
+      }
+      return response === 1 ? assignments.issue(revision, proposal) : assignments.get();
+    } finally {
+      if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
+    }
+  });
+  handle(REVIEW_IPC.importGemmaAssignment, 1, async (_engine, owner, input) => {
+    if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
+    assignments.requirePending(input);
+    if (gemmaImports.has(owner)) throw new Error('A Gemma dialog is already open.');
+    const operation = Symbol();
+    gemmaImports.set(owner, operation);
+    const isCurrent = () => !owner.isDestroyed() && gemmaImports.get(owner) === operation;
+    try {
+      const path = await selectReportFile(owner, true);
+      if (!isCurrent()) throw new Error('The Gemma receipt import was canceled.');
+      return path === null ? assignments.requirePending(input).state : await assignments.import(input, path, isCurrent);
+    } finally {
+      if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
+    }
+  });
+  handle(REVIEW_IPC.stopGemmaAssignment, 1, async (_engine, owner, input) => {
+    if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
+    const stopped = assignments.stop(input);
+    gemmaImports.delete(owner);
+    return stopped;
   });
   handle(REVIEW_IPC.stop, 1, (engine, owner, input) => {
     gemmaImports.delete(owner);

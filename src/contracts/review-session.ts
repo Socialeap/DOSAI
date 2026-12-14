@@ -1,3 +1,5 @@
+import type { GemmaAssignment } from './gemma-assignment.ts';
+
 export const REVIEW_AGENTS = ['Codex', 'Claude', 'Gemini'] as const;
 export type ReviewAgent = (typeof REVIEW_AGENTS)[number];
 export const REVIEW_LANES = ['correctness', 'test-coverage'] as const;
@@ -106,6 +108,13 @@ export interface SavedGemmaFixture {
   readonly findings: 1;
 }
 
+export type GemmaAssignmentState = {
+  readonly assignment: GemmaAssignment;
+} & (
+  { readonly status: 'awaiting-result' | 'stopped'; readonly receipt: null } |
+  { readonly status: 'completed'; readonly receipt: SavedGemmaFixture }
+);
+
 export interface ReviewBridge {
   getSession(): Promise<ReviewSnapshot | null>;
   prepare(config: ReviewConfig): Promise<ReviewSession>;
@@ -114,5 +123,9 @@ export interface ReviewBridge {
   importReports(ref: ReviewSessionRef): Promise<ReviewSession>;
   getGemmaFixture(): Promise<SavedGemmaFixture | null>;
   importGemmaFixture(): Promise<SavedGemmaFixture | null>;
+  getGemmaAssignment(): Promise<GemmaAssignmentState | null>;
+  issueGemmaAssignment(): Promise<GemmaAssignmentState | null>;
+  importGemmaAssignment(assignmentSha256: string): Promise<GemmaAssignmentState>;
+  stopGemmaAssignment(assignmentSha256: string): Promise<GemmaAssignmentState>;
   stop(ref: ReviewSessionRef): Promise<ReviewSession>;
 }

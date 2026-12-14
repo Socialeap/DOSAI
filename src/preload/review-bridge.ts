@@ -1,9 +1,9 @@
 import { ipcRenderer } from 'electron';
 
 import { REVIEW_IPC } from '../contracts/ipc';
-import type { ReviewBridge, ReviewSession, ReviewSnapshot, SavedGemmaFixture } from '../contracts/review-session';
+import type { GemmaAssignmentState, ReviewBridge, ReviewSession, ReviewSnapshot, SavedGemmaFixture } from '../contracts/review-session';
 
-function invoke<T extends ReviewSnapshot | SavedGemmaFixture | null>(
+function invoke<T extends ReviewSnapshot | SavedGemmaFixture | GemmaAssignmentState | null>(
   operation: keyof typeof REVIEW_IPC,
   argumentCount: number,
   args: readonly unknown[],
@@ -23,6 +23,10 @@ export function createReviewBridge(): ReviewBridge {
     importReports: (...args: unknown[]) => invoke<ReviewSession>('importReports', 1, args),
     getGemmaFixture: (...args: unknown[]) => invoke<SavedGemmaFixture | null>('getGemmaFixture', 0, args),
     importGemmaFixture: (...args: unknown[]) => invoke<SavedGemmaFixture | null>('importGemmaFixture', 0, args),
+    getGemmaAssignment: (...args: unknown[]) => invoke<GemmaAssignmentState | null>('getGemmaAssignment', 0, args),
+    issueGemmaAssignment: (...args: unknown[]) => invoke<GemmaAssignmentState | null>('issueGemmaAssignment', 0, args),
+    importGemmaAssignment: (...args: unknown[]) => invoke<GemmaAssignmentState>('importGemmaAssignment', 1, args),
+    stopGemmaAssignment: (...args: unknown[]) => invoke<GemmaAssignmentState>('stopGemmaAssignment', 1, args),
     stop: (...args: unknown[]) => invoke<ReviewSession>('stop', 1, args),
   });
 }

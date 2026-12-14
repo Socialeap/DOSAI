@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -128,8 +129,11 @@ export function gemmaFailureSummary(error, modelLaunchAttempted) {
 }
 
 // This contract delegates native confirmation and completion to its trusted caller.
-export function createBoundedGemmaReview({ confirm, complete, now = () => performance.now() }) {
+export function createBoundedGemmaReview({ confirm, complete, now = () => performance.now(), assignment }) {
   const controller = new AbortController();
+  const bound = assignment === undefined ? undefined : validateGemmaAssignment(assignment);
+  if (bound && bound.planSha256 !== gemmaPlanSha256) throw new Error('The Gemma assignment uses a different execution plan.');
+  const approvalSha256 = bound?.assignmentSha256 ?? gemmaPlanSha256;
   let attempted = false;
 
   return Object.freeze({
@@ -140,9 +144,9 @@ export function createBoundedGemmaReview({ confirm, complete, now = () => perfor
       attempted = true;
 
       const deadline = now() + gemmaReviewPlan.approvalWindowMs;
-      const approval = await confirm(gemmaReviewPlan, gemmaPlanSha256, controller.signal);
+      const approval = await confirm(gemmaReviewPlan, approvalSha256, controller.signal);
       controller.signal.throwIfAborted();
-      if (now() >= deadline || approval !== gemmaPlanSha256) {
+      if (now() >= deadline || approval !== approvalSha256) {
         throw new Error('The exact Gemma plan was not approved within its approval window.');
       }
 
@@ -158,7 +162,10 @@ export function createBoundedGemmaReview({ confirm, complete, now = () => perfor
       }
       signal.throwIfAborted();
       const outcome = readGemmaFixtureOutcome(response);
-      return Object.freeze({ planSha256: gemmaPlanSha256, outcome });
+      return Object.freeze({
+        planSha256: gemmaPlanSha256, outcome,
+        ...(bound && { assignmentId: bound.assignmentId, assignmentSha256: bound.assignmentSha256 }),
+      });
     },
   });
 }

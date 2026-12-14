@@ -145,3 +145,30 @@ reported 72% and kernel level 1. The preflight reported
 zero model requests, and successful layout, dialog, and containment checks.
 The attempt marker and review receipt were absent afterward. All 12 focused
 tests passed with Node 24.18.0 on both Macs.
+
+## Dashboard-issued synthetic assignment
+
+Open **Bounded Gemma assignment** in the dashboard and choose **Issue Gemma
+assignment**. The native dialog shows the assignment ID and SHA-256 and
+defaults to Deny. Issuing an assignment saves the exact fixture and v3
+execution plan locally. The dashboard does not start the M1 or send work
+over the network.
+
+For a separately authorized M1 run, save the displayed JSON as
+`assignment.json` beside the pinned model and runner archive in a fresh
+private pilot directory. Stage the reviewed launcher and its source imports
+from the same Git candidate. Use `--one-native-approved-assignment` in place
+of `--one-native-approved-review` in the locally gated M1 command. Confirm
+that the M1 native dialog displays the assignment SHA-256 before approving
+the one-use stage. Control-C stops an active local M1 attempt.
+
+Select **Import assigned Gemma receipt** and choose the M1's `result.json`.
+The result must be completed and match the current assignment ID, assignment
+SHA-256, and execution plan. **Stop Gemma assignment** closes the dashboard's
+intake for that assignment. Stopping a dashboard assignment does not send a
+signal to a manually launched M1 process.
+
+The dashboard saves one scoped finding with the assignment and the receipt
+fingerprint. The receipt is unsigned and the task is a synthetic fixture.
+An unbound standalone receipt stays in its separate dashboard panel. The
+assigned finding grants no patch-review authority.
