@@ -41,7 +41,8 @@ const canaries = [
   'with socket.socket() as client:',
   '    client.settimeout(1)',
   '    deny(lambda: client.connect(("127.0.0.1", 11434)))',
-  'deny(lambda: os.close(os.open(sys.argv[2], os.O_RDONLY)))',
+  'for protected_path in sys.argv[2:]:',
+  '    deny(lambda: os.close(os.open(protected_path, os.O_RDONLY)))',
   'deny(lambda: os.close(os.open("unexpected-write-canary", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)))',
   'with open(sys.argv[1], "rb") as model:',
   '    if model.read(4) != b"GGUF": raise RuntimeError("Unexpected model header")',
@@ -99,6 +100,17 @@ export function stripGemmaCliTrailer(stdout) {
   return stdout;
 }
 
+export async function requireGemmaStage(stage) {
+  if (!/^\/private\/tmp\/dosai-gemma-pilot\.[a-zA-Z0-9]+$/.test(stage)) {
+    throw new Error('Use the staged private M1 pilot directory.');
+  }
+  const info = await lstat(stage);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700 ||
+      await realpath(stage) !== stage) {
+    throw new Error('Use the staged private M1 pilot directory.');
+  }
+}
+
 async function run() {
   const [mode, archive, ...extra] = process.argv.slice(2);
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
@@ -110,11 +122,8 @@ async function run() {
     throw new Error('This reviewer is scoped to the M1 Mac mini.');
   }
   const stage = dirname(archive);
+  await requireGemmaStage(stage);
   if (mode === '--one-native-approved-review') {
-    const info = await lstat(stage);
-    if (!/^\/private\/tmp\/dosai-gemma-pilot\.[a-zA-Z0-9]+$/.test(stage) ||
-        !info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700 ||
-        await realpath(stage) !== stage) throw new Error('Use the staged private M1 pilot directory.');
     const consoleUser = (await exec('/usr/bin/stat', ['-f', '%Su', '/dev/console'])).stdout.trim();
     if (!process.stdin.isTTY || !process.stdout.isTTY || Boolean(process.env.SSH_CONNECTION) ||
         Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
@@ -124,14 +133,14 @@ async function run() {
   }
 
   const home = await realpath(homedir());
-  const models = join(home, '.ollama', 'models');
-  const sourceModel = join(models, 'blobs', 'sha256-' + plan.modelSha256);
-  const manifest = join(models, 'manifests', 'registry.ollama.ai', 'library', 'gemma4', 'latest');
-  if (!/^\/[a-zA-Z0-9._/-]+$/.test(home) || await realpath(sourceModel) !== sourceModel) {
-    throw new Error('The Gemma model must use the pinned local file path.');
-  }
-  if ((await fingerprint(manifest)).digest !== plan.manifestSha256) {
-    throw new Error('The local Gemma manifest does not match the approved candidate.');
+  const sourceModel = join(stage, plan.model);
+  const sourceInfo = await lstat(sourceModel, { bigint: true }).catch(() => {
+    throw new Error('The private pilot directory is missing the pinned text-only Gemma file.');
+  });
+  if (!sourceInfo.isFile() || sourceInfo.nlink !== 1n ||
+      sourceInfo.uid !== BigInt(process.getuid()) || sourceInfo.size !== BigInt(plan.modelBytes) ||
+      await realpath(sourceModel) !== sourceModel) {
+    throw new Error('The text-only Gemma file does not match the staged file requirements.');
   }
   const root = await mkdtemp('/private/tmp/dosai-gemma-review.');
   const model = join(root, 'review-model.gguf');
@@ -178,8 +187,9 @@ async function run() {
     await writeFile(profile, [
       '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny process-fork)',
       '(deny file-read* (subpath ' + JSON.stringify(home) + '))',
+      '(deny file-read* (subpath ' + JSON.stringify(stage) + '))',
     ].join('\n'), { mode: 0o600, flag: 'wx' });
-    await exec(sandbox, ['-f', profile, '/usr/bin/python3', '-I', '-c', canaries, model, manifest], options);
+    await exec(sandbox, ['-f', profile, '/usr/bin/python3', '-I', '-c', canaries, model, home, sourceModel], options);
     // The pinned fit utility uses no_alloc and LLAMA_LOAD_MODE_NONE. It estimates
     // layout and memory without loading tensor data or running a model request.
     await exec(sandbox, [
