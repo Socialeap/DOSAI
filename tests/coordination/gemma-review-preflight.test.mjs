@@ -6,6 +6,7 @@ import {
   createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaLayoutFailure, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
+import { stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 
 const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -91,6 +92,25 @@ test('malformed, oversized, duplicate, extra, and semantically wrong replies fai
     Buffer.from('{"finding":"UNKNOWN"}'), Buffer.from('{"finding":2}'),
     Buffer.from('{"finding":"NO_FINDINGS"}'), Buffer.from('{"finding":"INCOMPLETE"}'),
   ]) assert.throws(() => readGemmaFixtureOutcome(bad), /reply rejected|expected synthetic coverage gap/);
+});
+
+test('b13171 end-of-generation framing is removed once before strict reply validation', () => {
+  const trailer = Buffer.from(' [end of text]\n\n\n');
+  const framed = Buffer.concat([expected, trailer]);
+  assert.deepEqual(stripGemmaCliTrailer(framed), expected);
+  assert.strictEqual(stripGemmaCliTrailer(expected), expected);
+  assert.deepEqual(readGemmaFixtureOutcome(stripGemmaCliTrailer(framed)), {
+    lane: 'test-coverage', verdict: 'Findings', findings: 1,
+  });
+  for (const bad of [
+    Buffer.concat([trailer, expected]),
+    Buffer.concat([framed, trailer]),
+    Buffer.concat([framed, Buffer.from('extra')]),
+    Buffer.concat([expected, Buffer.from(' [end of text]\n')]),
+    Buffer.concat([Buffer.from('x'), expected, trailer]),
+    Buffer.concat([Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST","extra":true}'), trailer]),
+    Buffer.concat([expected, Buffer.alloc(512, 32), trailer]),
+  ]) assert.throws(() => readGemmaFixtureOutcome(stripGemmaCliTrailer(bad)), /reply rejected/);
 });
 
 test('a failed completion consumes the attempt', async () => {

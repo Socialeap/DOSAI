@@ -17,6 +17,8 @@ const assetBytes = 17_281_988;
 const swift = fileURLToPath(new URL('./gemma-review-approval.swift', import.meta.url));
 const plan = gemmaReviewPlan;
 const noNetwork = '(version 1) (allow default) (deny network*)';
+// b13171 writes a space, the end-of-generation marker, and its final two newlines.
+const completionTrailer = Buffer.from(' [end of text]\n\n\n');
 const cloneModel = [
   'import ctypes, os, sys',
   'clone = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).clonefile',
@@ -87,6 +89,14 @@ function outputSizes({ stdout, stderr }) {
     stdoutBytes: Buffer.isBuffer(stdout) ? stdout.length : undefined,
     stderrBytes: Buffer.isBuffer(stderr) ? stderr.length : undefined,
   };
+}
+
+export function stripGemmaCliTrailer(stdout) {
+  const bodyEnd = stdout.length - completionTrailer.length;
+  if (bodyEnd >= 0 && stdout.subarray(bodyEnd).equals(completionTrailer)) {
+    return stdout.subarray(0, bodyEnd);
+  }
+  return stdout;
 }
 
 async function run() {
@@ -244,7 +254,7 @@ async function run() {
           throw error;
         }
         workerIO = outputSizes(reply);
-        return reply.stdout;
+        return stripGemmaCliTrailer(reply.stdout);
       },
     });
     const receipt = join(stage, 'result.json');
