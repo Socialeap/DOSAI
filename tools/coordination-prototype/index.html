@@ -63,12 +63,14 @@
         <li>
           <input type="checkbox" disabled id="done-review" aria-label="Review task complete">
           <div><strong>Review changes</strong><p id="note-review"></p></div>
-          <span id="owner-review"></span>
+          <div class="finding"><span id="owner-review"></span>
+            <button id="ack-review" type="button" hidden disabled>Acknowledge</button></div>
         </li>
         <li id="task-test">
           <input type="checkbox" disabled id="done-test" aria-label="Test task complete">
           <div><strong>Check test coverage</strong><p id="note-test"></p></div>
-          <span id="owner-test"></span>
+          <div class="finding"><span id="owner-test"></span>
+            <button id="ack-test" type="button" hidden disabled>Acknowledge</button></div>
         </li>
       </ul>
     </section>

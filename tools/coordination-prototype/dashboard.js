@@ -145,7 +145,7 @@
         saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = saved.resumeReviewer ? 'Resume review' : 'Run review';
       run.disabled = saved.active || (!saved.resumeReviewer && saved.phase !== 'idle') || saved.contextReceipts === null;
-      stop.disabled = !saved.active && saved.phase !== 'running';
+      stop.disabled = !saved.active && saved.phase !== 'running' && !(saved.phase === 'complete' && saved.leadInbox?.pending);
       if (saved.notice) status.textContent = saved.notice;
       else if (saved.phase === 'running' && !saved.active) {
         status.textContent = saved.resumeReviewer
@@ -158,11 +158,24 @@
       if (saved.phase === 'running' && !saved.active) status.textContent = 'Saved session ready to resume';
       if (saved.phase === 'complete') status.textContent = 'Both results saved';
     }
-    byId('project-revision').textContent = saved.revision ? 'Update ' + saved.revision : '';
+    const inbox = saved.leadInbox?.items.length === 2 ? saved.leadInbox : undefined;
+    byId('project-title').textContent = inbox ? 'Lead inbox · ' + agentLabel(roles.lead) : 'Shared checklist';
+    byId('project-revision').textContent = inbox ? inbox.pending + ' pending' : saved.revision ? 'Update ' + saved.revision : '';
+    if (inbox && saved.phase === 'complete' && !saved.notice) {
+      status.textContent = inbox.pending ? 'Both findings saved together' : 'Both findings acknowledged';
+      byId('state-codex').textContent = inbox.pending ? 'Awaiting acknowledgment' : 'Review complete';
+    }
     for (const [task, item] of Object.entries(saved.tasks)) {
       byId('done-' + task).checked = item.status === 'complete';
       byId('note-' + task).textContent = item.note || (item.status === 'pending' ? 'Waiting for assignment' : '');
-      byId('owner-' + task).textContent = agentLabel(roles[task]);
+      const finding = inbox?.items.find(entry => entry.task === task);
+      const owner = byId('owner-' + task);
+      owner.dataset.acknowledged = String(Boolean(finding?.acknowledged));
+      owner.textContent = agentLabel(roles[task]) + (finding?.acknowledged ? ' · Acknowledged' : '');
+      const button = byId('ack-' + task);
+      button.hidden = !finding || finding.acknowledged || saved.phase !== 'complete';
+      button.disabled = button.hidden || saved.active;
+      button.ariaLabel = 'Acknowledge ' + agentLabel(roles[task]) + ' finding';
     }
   }
 
@@ -171,6 +184,17 @@
       ? 'Saved project unavailable. Showing the last confirmed update.'
       : 'Saved project unavailable.';
     run.disabled = true;
+    for (const task of ['review', 'test']) byId('ack-' + task).disabled = true;
+  }
+
+  for (const task of ['review', 'test']) {
+    const button = byId('ack-' + task);
+    button.addEventListener('click', () => {
+      const item = savedProject?.leadInbox?.items.find(entry => entry.task === task);
+      if (!item || item.acknowledged || button.disabled) return;
+      button.disabled = true;
+      void project.acknowledge(item.deliveryId).then(renderProject).catch(projectError);
+    });
   }
 
   run.addEventListener('click', () => {

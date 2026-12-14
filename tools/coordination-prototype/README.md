@@ -139,6 +139,34 @@ reviewers report to the same lead over separate private process channels.
 directory to read both receipts. The version 2 fixture has its own local
 database identity and schema.
 
+#### Check the lead inbox
+
+Use a fresh two-reviewer folder with the configuration above. This pilot
+uses local stand-ins and costs $0. It has no model, Gmail or live ledger
+connection. The installed Dock app is a separate release.
+
+1. Approve **Run review**. The checklist becomes one **Lead inbox** card
+   when both findings are saved. The simulated lead reads them together.
+   Both still show as pending. Reading alone never acknowledges a finding.
+2. Choose **Acknowledge** beside Reviewer A and confirm locally. Only the
+   simulated lead runs. Its approval covers reading the pending findings
+   and acknowledging that one result. Cancel leaves both pending.
+3. Quit and reopen the same folder. Both findings should be visible with
+   one pending. No work starts on launch. Acknowledge B to reach zero.
+   Acknowledging receipt grants no permission to act on the finding.
+4. To check cancellation, use a new project. Choose **Stop session** with
+   findings pending. Reopen it and verify the saved findings remain visible,
+   the session stays stopped and acknowledgment is unavailable.
+
+Fresh two-reviewer databases use schema 4. Each result and its delivery row
+commit in one SQLite transaction. A delivery binds this session, the configured
+team, assignment, context receipt and exact result. Each lead read gets a new
+generation. Only the approved delivery can be acknowledged under the same
+active claim and generation. The inbox count changes independently of the six
+review events. The local database is trusted storage, with consistency checks
+and no remote attestation. Older databases keep their original schema and
+capabilities. No delivery history is inferred for them.
+
 #### Resume an interrupted two-reviewer session
 
 In a fresh two-reviewer project started with this version, Resume appears
@@ -149,6 +177,10 @@ approval leaves the checkpoint available for another decision.
 
 The resumed process reads its original scoped section and appends its result.
 The earlier result, assignments, progress, and both receipts stay in place.
+In a new project the completed pair appears in the inbox. Resume starts only
+the unfinished reviewer. A lead read after Resume requires the separate
+acknowledgment approval. Quitting cancels active fixture processes and leaves
+the last committed state. Only the specific checkpoint above can resume work.
 Only one window can claim the fixture for execution. **Stop** closes the
 review permanently. Earlier two-reviewer projects retain their original
 view-and-Stop behavior.

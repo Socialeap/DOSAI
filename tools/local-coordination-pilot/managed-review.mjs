@@ -7,7 +7,9 @@ import { managedTurn, readManagedOutput } from './managed-turn.mjs';
 import { runManagedFixtureTurn } from './managed-fixture-runner.mjs';
 import { hydrogenModel, createAntigravitySdkFixtureTurn } from './antigravity-sdk-fixture.mjs';
 import { createIncludedCodexFixture } from './included-codex-launcher.mjs';
-import { runLocalMcpFixtureResume, runLocalMcpFixtureReview } from './local-mcp-fixture-runner.mjs';
+import {
+  runLocalMcpFixtureAcknowledgment, runLocalMcpFixtureResume, runLocalMcpFixtureReview,
+} from './local-mcp-fixture-runner.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -43,12 +45,15 @@ export function createAntigravityFixtureReview(project, publish, { confirm, sdkF
 function createReview(project, publish, { confirm, execute, roles, reviewerModel, includedLead, coordinate }) {
   const roleReview = project.roleReview;
   const paired = Boolean(roleReview?.roles.test);
+  const initial = project.snapshot();
+  const hasInbox = Boolean(initial.leadInbox);
   const taskCount = paired ? 2 : 1;
   const fixturePlan = Object.freeze({
     version: paired ? 2 : 1, mode: coordinate ? 'offline-local-mcp-fixture' : 'offline-fixture',
     study: reviewStudy, fixture: reviewFixture, lead: roles.lead, reviewer: roles.review,
     ...(coordinate ? { transport: 'private-process-ipc', updates: 3 * taskCount } : { turns: 3 }),
     externalCostLimitCents: 0,
+    ...(hasInbox ? { leadInbox: 'combined-read-only-v1' } : {}),
     ...(reviewerModel ? { reviewerModel } : {}),
     ...(roleReview ? {
       configurationDigest: roleReview.configurationDigest, context: reviewContextScope, contextReceiptVersion: paired ? 2 : 1,
@@ -57,7 +62,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       coverageReview: Object.freeze({ reviewer: roles.test, fixture: coverageFixture, context: coverageContextScope }),
     } : {}),
   });
-  const tasks = Object.keys(project.snapshot().tasks);
+  const tasks = Object.keys(initial.tasks);
   if (tasks.length !== taskCount || !tasks.includes('review') || (paired && !tasks.includes('test'))) {
     throw new Error('A dedicated review database is required.');
   }
@@ -187,19 +192,12 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     }
   }
 
-  async function resumeCycle(current, task, checkpoint) {
+  async function continueReview(current, checkpoint, plan, action, continueFixture) {
     const { signal } = current.controller;
-    const checkpointDigest = digest(checkpoint);
-    const plan = Object.freeze({
-      version: 1, mode: 'offline-local-mcp-resume', attemptId: randomUUID(),
-      task, reviewer: roles[task], fixture: task === 'test' ? coverageFixture : reviewFixture,
-      checkpointRevision: checkpoint.revision, checkpointDigest,
-      configurationDigest: roleReview.configurationDigest, externalCostLimitCents: 0,
-      contextReceipt: Object.freeze({ ...checkpoint.contextReceipts.find(receipt => receipt.task === task) }),
-    });
     function requireCheckpoint() {
       const saved = project.snapshot();
-      if (resumableRoleReviewTask(project, saved) !== task || digest(saved) !== checkpointDigest) {
+      if (digest(saved) !== plan.checkpointDigest ||
+          (plan.task && resumableRoleReviewTask(project, saved) !== plan.task)) {
         throw new Error('The review checkpoint changed.');
       }
     }
@@ -208,28 +206,31 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       signal.throwIfAborted();
       release = project.claimExecution();
       requireCheckpoint();
-      notice = 'Awaiting local Resume approval';
+      notice = 'Awaiting local ' + action + ' approval';
       publish(view());
       signal.throwIfAborted();
       const approved = await confirm(plan, digest(plan), signal);
       signal.throwIfAborted();
       if (approved !== true) {
-        notice = 'Resume declined';
+        notice = action + ' declined';
         return;
       }
       requireCheckpoint();
-      const broker = createRoleReviewBroker(project, { lifetimeMs: 12_000, resumeTask: task });
+      const broker = createRoleReviewBroker(project, {
+        lifetimeMs: 12_000, resumeTask: plan.task, acknowledgeId: plan.deliveryId,
+      });
       current.broker = broker;
       notice = undefined;
       publish(view());
-      await runLocalMcpFixtureResume(broker, roles[task], task, { signal, publish: () => publish(view()) });
+      await continueFixture(broker, { signal, publish: () => publish(view()) });
       const saved = project.snapshot();
-      if (saved.phase !== 'complete' || saved.events.length !== checkpoint.events.length + 1 ||
+      if (saved.phase !== 'complete' || saved.events.length !== checkpoint.events.length + (plan.task ? 1 : 0) ||
+          (plan.deliveryId && !saved.leadInbox.items.some(item => item.deliveryId === plan.deliveryId && item.acknowledged)) ||
           digest(saved.contextReceipts) !== digest(checkpoint.contextReceipts)) {
         throw new Error('The fixture did not finish the approved assignment.');
       }
     } catch {
-      if (!signal.aborted) notice = 'Resume blocked';
+      if (!signal.aborted) notice = action + ' blocked';
     } finally {
       finishAttempt(release);
     }
@@ -253,18 +254,44 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     const saved = project.snapshot();
     const task = resumableRoleReviewTask(project, saved);
     if (attempt || !task) return view(saved);
-    return startAttempt(current => resumeCycle(current, task, saved));
+    const plan = Object.freeze({
+      version: 1, mode: 'offline-local-mcp-resume', attemptId: randomUUID(),
+      task, reviewer: roles[task], fixture: task === 'test' ? coverageFixture : reviewFixture,
+      checkpointRevision: saved.revision, checkpointDigest: digest(saved),
+      configurationDigest: roleReview.configurationDigest, externalCostLimitCents: 0,
+      contextReceipt: Object.freeze({ ...saved.contextReceipts.find(receipt => receipt.task === task) }),
+    });
+    return startAttempt(current => continueReview(current, saved, plan, 'Resume',
+      (broker, options) => runLocalMcpFixtureResume(broker, roles[task], task, options)));
+  }
+
+  async function acknowledge(deliveryId) {
+    const saved = project.snapshot();
+    const item = saved.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
+    if (attempt || saved.phase !== 'complete' || !item || item.acknowledged) return view(saved);
+    const plan = Object.freeze({
+      version: 1, mode: 'offline-lead-acknowledgment', attemptId: randomUUID(),
+      lead: roles.lead, reviewer: item.reviewer, deliveryId, resultDigest: item.resultDigest,
+      checkpointDigest: digest(saved), configurationDigest: roleReview.configurationDigest, externalCostLimitCents: 0,
+    });
+    return startAttempt(current => continueReview(current, saved, plan, 'Acknowledgment',
+      (broker, options) => runLocalMcpFixtureAcknowledgment(broker, roles.lead, options)));
   }
 
   async function shutdown() {
     if (!attempt) return;
     const { completion } = attempt;
     try {
-      stop();
+      // Quit cancels the private channels and awaits their exit. Only explicit
+      // Stop permanently seals a recoverable two-reviewer checkpoint.
+      if (hasInbox) {
+        attempt.controller.abort();
+        notice = undefined;
+      } else stop();
     } finally {
       await completion;
     }
   }
 
-  return Object.freeze({ run, stop, view, shutdown, ...(paired ? { resume } : {}) });
+  return Object.freeze({ run, stop, view, shutdown, ...(paired ? { resume } : {}), ...(hasInbox ? { acknowledge } : {}) });
 }

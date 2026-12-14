@@ -85,3 +85,9 @@ export async function runLocalMcpFixtureResume(broker, actor, task, { signal, pu
   await runFixture(broker, actor, task === 'test' ? 'resume-coverage' : 'resume-review', sessionSignal, publish);
   sessionSignal.throwIfAborted();
 }
+
+export async function runLocalMcpFixtureAcknowledgment(broker, lead, { signal, publish }) {
+  const sessionSignal = AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
+  await runFixture(broker, lead, 'inbox-lead', sessionSignal, publish);
+  sessionSignal.throwIfAborted();
+}
