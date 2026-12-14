@@ -41,6 +41,7 @@ async function receiveFindings() {
         assert.equal(item.note, item.task === 'test' ? 'The test suite lacks an empty-input case.' :
           'The fixture needs an empty-input check.');
       }
+      assert.deepEqual(await invoke('dosai_confirm_inbox', { generation: packet.generation }), { received: true });
       return packet;
     }
     assert.equal(packet.status, 'waiting');

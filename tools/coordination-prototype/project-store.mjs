@@ -45,6 +45,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   const db = new DatabaseSync(path);
   let schemaVersion;
   let execution;
+  let writeBusy = false;
 
   function identified() {
     const version = db.prepare('PRAGMA application_id').get().application_id;
@@ -64,7 +65,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
       db.exec(`CREATE TABLE team (
           id INTEGER PRIMARY KEY CHECK(id = 1),
           lead TEXT NOT NULL, reviewer TEXT NOT NULL, ${scopeColumn} TEXT NOT NULL,
-          ${paired ? 'session_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),' : ''}
+          ${paired ? 'session_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))), inbox_flight TEXT,' : ''}
           stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0, 1))
         ) STRICT;
         CREATE TABLE event (
@@ -83,13 +84,15 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           reviewer TEXT NOT NULL, document_id TEXT NOT NULL, section TEXT NOT NULL,
           source_sha256 TEXT NOT NULL, catalog_sha256 TEXT NOT NULL
         ) STRICT;
-        PRAGMA user_version=${paired ? 4 : 1};`);
+        PRAGMA user_version=${paired ? 5 : 1};`);
         if (paired) createInbox(db);
       }
     });
     if (roleReview) {
       schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
-      if (!(paired ? [2, 3, 4] : [0, 1]).includes(schemaVersion)) throw new Error('Unknown role review schema.');
+      if (!(paired ? [2, 3, 4, 5] : [0, 1]).includes(schemaVersion)) throw new Error('Unknown role review schema.');
+      if (paired && db.prepare('PRAGMA table_info(team)').all().some(column => column.name === 'inbox_flight') !==
+          (schemaVersion === 5)) throw new Error('Inconsistent inbox schema.');
       if (paired && schemaVersion < 4 && db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'lead_delivery'").get()) {
         throw new Error('Inconsistent role review schema.');
       }
@@ -101,13 +104,19 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   }
 
   function transaction(mode, operation) {
-    db.exec(mode);
+    let began = false;
     try {
+      db.exec(mode);
+      began = true;
       const value = operation();
       db.exec('COMMIT');
+      if (mode === 'BEGIN IMMEDIATE') writeBusy = false;
       return value;
     } catch (error) {
-      db.exec('ROLLBACK');
+      if (began && db.isTransaction) db.exec('ROLLBACK');
+      if (mode === 'BEGIN IMMEDIATE' && error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 255) === 5) {
+        writeBusy = true;
+      }
       throw error;
     }
   }
@@ -125,7 +134,8 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   function read() {
     const team = db.prepare(`SELECT lead, reviewer, ${scopeColumn}, stopped
-      ${schemaVersion === 4 ? ', session_id' : ''} FROM team WHERE id = 1`).get();
+      ${schemaVersion >= 4 ? ', session_id' : ''}${schemaVersion === 5 ? ', inbox_flight' : ''}
+      FROM team WHERE id = 1`).get();
     const roles = team ? {
       lead: team.lead, review: team.reviewer, ...(!roleReview || paired ? { test: paired ? defaultTeam.test : team.tester } : {}),
     } : defaultTeam;
@@ -151,12 +161,17 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     });
     const board = Object.fromEntries(taskIds.map(id => [id, taskState(events, id)]));
     const complete = taskIds.every(id => board[id].status === 'complete');
+    if (team?.inbox_flight != null && (!complete || !/^[a-f0-9]{32}$/.test(team.inbox_flight))) {
+      throw new Error('Invalid saved lead transfer.');
+    }
     const phase = !team ? 'idle' : team.stopped ? 'stopped' : complete ? 'complete' : 'running';
     const contextReceipts = roleReview ? readContextReceipts(events, roles) : undefined;
     return {
       phase, roles, tasks: board, events, revision: events.length + (team?.stopped ?? 0),
       ...(roleReview ? { contextReceipts } : {}),
-      ...(schemaVersion === 4 ? { leadInbox: readInbox(db, team, events, contextReceipts) } : {}),
+      ...(schemaVersion >= 4 ? { leadInbox: readInbox(db, team, events, contextReceipts) } : {}),
+      ...(schemaVersion === 4 ? { legacyInbox: true } : {}),
+      ...(team?.inbox_flight != null ? { deliveryUnconfirmed: true } : {}),
     };
   }
 
@@ -188,7 +203,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   function start(roles) {
     if (!rolesAllowed(roles)) throw new Error('Invalid team.');
-    if (schemaVersion === 0) throw new Error('Start a new role review in a fresh project folder.');
+    if (schemaVersion === 0 || schemaVersion === 4) throw new Error('Start a new role review in a fresh project folder.');
     return transaction('BEGIN IMMEDIATE', () => {
       if (read().phase !== 'idle') throw new Error('Project already has a team.');
       db.prepare(`INSERT INTO team (id, lead, reviewer, ${scopeColumn}) VALUES (1, ?, ?, ?)`)
@@ -198,7 +213,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   }
 
   function forActor(actor, assertAdmitted = () => {}) {
-    const leadClaim = schemaVersion === 4 && actor === defaultTeam.lead && execution ? executionFence() : undefined;
+    const leadClaim = schemaVersion === 5 && actor === defaultTeam.lead && execution ? executionFence() : undefined;
     const known = roleReview ? roleReview.profileLabels : names;
     if (typeof actor !== 'string' || !Object.hasOwn(known, actor)) throw new Error('Unknown actor.');
     function update({ task, type, expectedRevision, note }) {
@@ -212,7 +227,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         const current = read();
         const assigned = type === 'assignment' ? current.roles.lead : current.roles[task];
         const previous = current.tasks[task];
-        if (current.phase !== 'running' || actor !== assigned ||
+        if (current.legacyInbox || current.phase !== 'running' || actor !== assigned ||
             previous.revision !== expectedRevision || !priorStates[type].includes(previous.status) ||
             current.events.length >= maxEvents ||
             (paired && type !== 'assignment' && !current.contextReceipts.some(receipt => receipt.task === task))) {
@@ -220,8 +235,28 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         }
         assertAdmitted(current);
         db.prepare('INSERT INTO event (task, type, actor, note) VALUES (?, ?, ?, ?)').run(task, type, actor, note.trim());
-        if (schemaVersion === 4 && type === 'result') addDelivery(db, current, task);
+        if (schemaVersion === 5 && type === 'result') addDelivery(db, current, task);
         return read();
+      });
+    }
+    // A crash between these commits leaves a durable hold. The generation
+    // stays in trusted storage and the bound lead channel, never in the UI.
+    function transfer(generation, received, acknowledgeId) {
+      return transaction('BEGIN IMMEDIATE', () => {
+        leadClaim();
+        const current = read();
+        const pending = current.leadInbox.items.filter(item => !item.acknowledged);
+        if (current.phase !== 'complete' || !pending.length ||
+            (acknowledgeId !== undefined && !pending.some(item => item.deliveryId === acknowledgeId)) ||
+            typeof generation !== 'string' || !/^[a-f0-9]{32}$/.test(generation)) {
+          throw new Error('Lead delivery rejected.');
+        }
+        assertAdmitted(current);
+        const result = received
+          ? db.prepare('UPDATE team SET inbox_flight = NULL WHERE id = 1 AND inbox_flight = ?').run(generation)
+          : db.prepare('UPDATE team SET inbox_flight = ? WHERE id = 1 AND inbox_flight IS NULL').run(generation);
+        if (result.changes !== 1) throw new Error('Unconfirmed lead delivery.');
+        return pending;
       });
     }
     function acknowledge({ deliveryId, resultDigest, generation }) {
@@ -229,7 +264,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         leadClaim();
         const current = read();
         const item = current.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
-        if (current.phase !== 'complete' || actor !== current.roles.lead ||
+        if (current.deliveryUnconfirmed || current.phase !== 'complete' || actor !== current.roles.lead ||
             !item || item.resultDigest !== resultDigest || typeof generation !== 'string' ||
             !/^[a-f0-9]{32}$/.test(generation)) throw new Error('Lead acknowledgment rejected.');
         assertAdmitted(current);
@@ -247,7 +282,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
       if (!schemaVersion || !taskIds.includes(task) || !validContext(context)) throw new Error('Context receipt rejected.');
       transaction('BEGIN IMMEDIATE', () => {
         const current = read();
-        if (current.phase !== 'running' || actor !== current.roles[task] ||
+        if (current.legacyInbox || current.phase !== 'running' || actor !== current.roles[task] ||
             !['assigned', 'reviewing'].includes(current.tasks[task].status)) {
           throw new Error('Context receipt rejected.');
         }
@@ -265,7 +300,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
       });
     }
     return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}),
-      ...(leadClaim ? { acknowledge } : {}) });
+      ...(leadClaim ? { transfer, acknowledge } : {}) });
   }
 
   function stop() {
@@ -319,7 +354,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
 
   return Object.freeze({
     mode, ...(roleReview ? { roleReview } : {}), ...(schemaVersion >= 3 ? { claimExecution } : {}),
-    ...(schemaVersion === 4 ? { executionFence } : {}),
+    ...(schemaVersion === 5 ? { executionFence, isWriteBusy: () => writeBusy } : {}),
     snapshot, start, forActor, stop,
     close() {
       execution?.close();

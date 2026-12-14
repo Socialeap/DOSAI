@@ -158,14 +158,35 @@ connection. The installed Dock app is a separate release.
    findings pending. Reopen it and verify the saved findings remain visible,
    the session stays stopped and acknowledgment is unavailable.
 
-Fresh two-reviewer databases use schema 4. Each result and its delivery row
+Fresh two-reviewer databases use schema 5. Each result and its delivery row
 commit in one SQLite transaction. A delivery binds this session, the configured
 team, assignment, context receipt and exact result. Each lead read gets a new
 generation. Only the approved delivery can be acknowledged under the same
 active claim and generation. The inbox count changes independently of the six
 review events. The local database is trusted storage, with consistency checks
-and no remote attestation. Older databases keep their original schema and
-capabilities. No delivery history is inferred for them.
+and no remote attestation. Existing databases are never migrated automatically.
+Schema 4 inboxes keep their saved findings and Stop control. New sends from
+those inboxes are blocked because they lack the transfer record.
+
+#### Recover a held review
+
+- **Delivery unconfirmed** means the app recorded the packet before releasing
+  it to the lead, but never committed a matching receipt. The lead may or may
+  not have seen it. The hold survives relaunch. Inspect the saved findings,
+  then use **Stop session** to close. There is no resend or override.
+- **Database busy** means a write failed. Wait for the other writer to
+  finish. Check the pending count before approving an available action again.
+  A packet receipt only confirms delivery. A separate acknowledgment closes
+  one finding. A saved acknowledgment remains authoritative after disconnect.
+- **Stop not saved** means this window has blocked further work, but the
+  database is locked. Keep the window open, release the lock and select
+  **Retry Stop**. Verify the stopped state before closing. The pending Stop
+  notice is local to that window until it is saved.
+
+The offline tests simulate an unavailable M1 and unverified cost. The Gemma
+supervisor checks its local route before approval and again before dispatch.
+An abort after a launch attempt leaves worker termination unconfirmed. A local
+Stop cannot establish that a separate machine has stopped.
 
 #### Resume an interrupted two-reviewer session
 

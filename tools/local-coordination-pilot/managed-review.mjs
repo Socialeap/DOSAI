@@ -69,13 +69,27 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
 
   let attempt;
   let notice;
+  let stopPending = false;
+
+  function holdNotice(saved) {
+    if (stopPending) return 'Stop not saved. Keep this window open and retry Stop when the database is available.';
+    if (saved.deliveryUnconfirmed && !attempt) {
+      return saved.phase === 'stopped'
+        ? 'Session stopped. Lead delivery remains unconfirmed.'
+        : 'On hold. Lead delivery unconfirmed. Nothing will be resent. Stop to close.';
+    }
+    if (saved.legacyInbox && saved.phase !== 'stopped') return 'Earlier inbox is read-only. Use a fresh review folder.';
+    if (!attempt && project.isWriteBusy?.()) return 'Database busy. The update was not saved. No automatic retry.';
+    return undefined;
+  }
 
   function view(saved = project.snapshot()) {
-    const resumeTask = attempt ? undefined : resumableRoleReviewTask(project, saved);
+    const resumeTask = attempt || stopPending ? undefined : resumableRoleReviewTask(project, saved);
     return {
       ...saved, mode: 'managed-review', active: Boolean(attempt && !attempt.controller.signal.aborted),
       notice: saved.contextReceipts === null && saved.phase === 'idle'
-        ? 'Open a fresh project folder to use context receipts.' : notice,
+        ? 'Open a fresh project folder to use context receipts.' : holdNotice(saved) ?? notice,
+      ...(stopPending ? { stopPending: true } : {}),
       ...(reviewerModel ? { reviewerModel, ...(saved.phase === 'idle' ? { roles } : {}) } : {}),
       ...(roleReview ? { profileLabels: roleReview.profileLabels } : {}),
       ...(resumeTask ? { resumeReviewer: roles[resumeTask] } : {}),
@@ -84,7 +98,15 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
 
   function stop() {
     attempt?.controller.abort();
-    const saved = attempt?.broker ? attempt.broker.stop() : project.stop();
+    let saved;
+    try {
+      saved = attempt?.broker ? attempt.broker.stop() : project.stop();
+      stopPending = false;
+    } catch (error) {
+      if (!project.isWriteBusy?.()) throw error;
+      stopPending = true;
+      saved = project.snapshot();
+    }
     notice = saved.phase === 'idle' ? 'Approval cancelled' : undefined;
     const record = view(saved);
     publish(record);
@@ -172,7 +194,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
     } catch {
       if (!signal.aborted) {
         current.controller.abort();
-        if (started) {
+        if (started && !(hasInbox && (project.isWriteBusy() || project.snapshot().deliveryUnconfirmed))) {
           if (current.broker) current.broker.stop();
           else project.stop();
         }
@@ -230,7 +252,11 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
         throw new Error('The fixture did not finish the approved assignment.');
       }
     } catch {
-      if (!signal.aborted) notice = action + ' blocked';
+      if (!signal.aborted) {
+        const committed = plan.deliveryId && project.snapshot().leadInbox.items.some(item =>
+          item.deliveryId === plan.deliveryId && item.resultDigest === plan.resultDigest && item.acknowledged);
+        notice = committed ? 'Acknowledgment saved. The lead connection closed unexpectedly.' : action + ' blocked';
+      }
     } finally {
       finishAttempt(release);
     }
@@ -246,14 +272,14 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
 
   async function run() {
     const saved = project.snapshot();
-    if (attempt || saved.phase !== 'idle' || saved.contextReceipts === null) return view(saved);
+    if (attempt || stopPending || saved.legacyInbox || saved.phase !== 'idle' || saved.contextReceipts === null) return view(saved);
     return startAttempt(cycle);
   }
 
   async function resume() {
     const saved = project.snapshot();
     const task = resumableRoleReviewTask(project, saved);
-    if (attempt || !task) return view(saved);
+    if (attempt || stopPending || !task) return view(saved);
     const plan = Object.freeze({
       version: 1, mode: 'offline-local-mcp-resume', attemptId: randomUUID(),
       task, reviewer: roles[task], fixture: task === 'test' ? coverageFixture : reviewFixture,
@@ -268,7 +294,8 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   async function acknowledge(deliveryId) {
     const saved = project.snapshot();
     const item = saved.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
-    if (attempt || saved.phase !== 'complete' || !item || item.acknowledged) return view(saved);
+    if (attempt || stopPending || saved.deliveryUnconfirmed || saved.legacyInbox ||
+        saved.phase !== 'complete' || !item || item.acknowledged) return view(saved);
     const plan = Object.freeze({
       version: 1, mode: 'offline-lead-acknowledgment', attemptId: randomUUID(),
       lead: roles.lead, reviewer: item.reviewer, deliveryId, resultDigest: item.resultDigest,

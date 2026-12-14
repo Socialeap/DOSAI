@@ -159,7 +159,7 @@ test('earlier two-reviewer projects retain their checkpoint without becoming eli
   const { path, roleConfig, checkpoint, close } = interruptedPair(t);
   close();
   const legacy = new DatabaseSync(path);
-  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; PRAGMA user_version=2;');
+  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; ALTER TABLE team DROP COLUMN inbox_flight; PRAGMA user_version=2;');
   legacy.close();
   const reopened = openProject(path, { mode, roleConfig });
   t.after(() => reopened.close());
@@ -557,7 +557,9 @@ test('one lead inbox combines two results after approved Resume and remembers ea
   assert.deepEqual(restored.view().leadInbox.items.filter(item => !item.acknowledged), [second]);
   const release = next.claimExecution();
   const reader = brokerModule.createRoleReviewBroker(next, { acknowledgeId: second.deliveryId }).bind('lead-fixture');
-  assert.deepEqual(reader.call('dosai_read_inbox', {}).items, [second]);
+  const pending = reader.call('dosai_read_inbox', {});
+  assert.deepEqual(pending.items, [second]);
+  reader.call('dosai_confirm_inbox', { generation: pending.generation });
   reader.close();
   release();
   assert.equal(next.snapshot().leadInbox.pending, 1);
@@ -611,7 +613,7 @@ test('lead acknowledgment is scoped to an exact read, session, claim, generation
   const broker = bind();
   assert.throws(() => broker.bind(first.reviewer), /lead endpoint/i);
   const lead = broker.bind(saved.roles.lead);
-  assert.deepEqual(lead.tools().map(tool => tool.name), ['dosai_read_inbox', 'dosai_acknowledge_result']);
+  assert.deepEqual(lead.tools().map(tool => tool.name), ['dosai_read_inbox', 'dosai_confirm_inbox', 'dosai_acknowledge_result']);
   const ack = 'dosai_acknowledge_result';
   const read = 'dosai_read_inbox';
   const args = { deliveryId: first.deliveryId, resultDigest: first.resultDigest };
@@ -621,6 +623,8 @@ test('lead acknowledgment is scoped to an exact read, session, claim, generation
   assert.deepEqual(packet.items, saved.leadInbox.items);
   assert.throws(() => lead.call(read, {}));
   const message = { ...args, generation: packet.generation };
+  assert.throws(() => lead.call(ack, message), /rejected/i);
+  lead.call('dosai_confirm_inbox', { generation: packet.generation });
   for (const change of [
     { resultDigest: second.resultDigest }, { generation: '0'.repeat(32) }, { actor: saved.roles.lead },
     { deliveryId: second.deliveryId, resultDigest: second.resultDigest },
@@ -629,6 +633,7 @@ test('lead acknowledgment is scoped to an exact read, session, claim, generation
   lead.close();
   const replacement = broker.bind(saved.roles.lead);
   const next = replacement.call(read, {});
+  replacement.call('dosai_confirm_inbox', { generation: next.generation });
   assert.notEqual(next.generation, packet.generation);
   assert.throws(() => lead.call(ack, message));
   assert.throws(() => replacement.call(ack, message));
@@ -637,6 +642,7 @@ test('lead acknowledgment is scoped to an exact read, session, claim, generation
   assert.throws(() => replacement.call(ack, { ...args, generation: next.generation }), /expired/i);
   const latest = bind().bind(saved.roles.lead);
   const { generation } = latest.call(read, {});
+  latest.call('dosai_confirm_inbox', { generation });
   const receipt = latest.call(ack, { ...args, generation });
   assert.deepEqual(latest.call(ack, { ...args, generation }), receipt);
   assert.equal(project.snapshot().leadInbox.pending, 1);
@@ -657,6 +663,7 @@ test('Stop revokes an already read lead packet, leaves both findings intact and 
   const release = project.claimExecution();
   const lead = brokerModule.createRoleReviewBroker(project, { acknowledgeId: deliveryId }).bind(saved.roles.lead);
   const { generation } = lead.call('dosai_read_inbox', {});
+  lead.call('dosai_confirm_inbox', { generation });
   reopenPair(t, fixture).stop();
   assert.throws(() => lead.call('dosai_acknowledge_result', { deliveryId, resultDigest, generation }), /rejected/i);
   release();
@@ -708,7 +715,7 @@ test('v3 projects keep their existing Resume support without creating or retrofi
   const fixture = interruptedPair(t);
   fixture.close();
   const legacy = new DatabaseSync(fixture.path);
-  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; PRAGMA user_version=3;');
+  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; ALTER TABLE team DROP COLUMN inbox_flight; PRAGMA user_version=3;');
   legacy.close();
   const project = reopenPair(t, fixture);
   const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });

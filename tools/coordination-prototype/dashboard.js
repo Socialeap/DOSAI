@@ -144,8 +144,11 @@
         ? (saved.tasks.test ? 'Offline two-reviewer session' : 'Offline role-based review') :
         saved.reviewerModel ? 'Offline Hydrogen review' : 'Offline managed review';
       run.textContent = saved.resumeReviewer ? 'Resume review' : 'Run review';
-      run.disabled = saved.active || (!saved.resumeReviewer && saved.phase !== 'idle') || saved.contextReceipts === null;
-      stop.disabled = !saved.active && saved.phase !== 'running' && !(saved.phase === 'complete' && saved.leadInbox?.pending);
+      run.disabled = Boolean(saved.active || saved.stopPending || saved.legacyInbox ||
+        (!saved.resumeReviewer && saved.phase !== 'idle') || saved.contextReceipts === null);
+      stop.disabled = !saved.stopPending && !saved.active && saved.phase !== 'running' &&
+        !(saved.phase === 'complete' && saved.leadInbox?.pending);
+      stop.textContent = saved.stopPending ? 'Retry Stop' : 'Stop session';
       if (saved.notice) status.textContent = saved.notice;
       else if (saved.phase === 'running' && !saved.active) {
         status.textContent = saved.resumeReviewer
@@ -159,6 +162,9 @@
       if (saved.phase === 'complete') status.textContent = 'Both results saved';
     }
     const inbox = saved.leadInbox?.items.length === 2 ? saved.leadInbox : undefined;
+    if (saved.deliveryUnconfirmed && !saved.active && saved.phase === 'complete') {
+      byId('state-codex').textContent = 'Delivery unconfirmed';
+    }
     byId('project-title').textContent = inbox ? 'Lead inbox · ' + agentLabel(roles.lead) : 'Shared checklist';
     byId('project-revision').textContent = inbox ? inbox.pending + ' pending' : saved.revision ? 'Update ' + saved.revision : '';
     if (inbox && saved.phase === 'complete' && !saved.notice) {
@@ -174,7 +180,7 @@
       owner.textContent = agentLabel(roles[task]) + (finding?.acknowledged ? ' · Acknowledged' : '');
       const button = byId('ack-' + task);
       button.hidden = !finding || finding.acknowledged || saved.phase !== 'complete';
-      button.disabled = button.hidden || saved.active;
+      button.disabled = Boolean(button.hidden || saved.active || saved.stopPending || saved.legacyInbox || saved.deliveryUnconfirmed);
       button.ariaLabel = 'Acknowledge ' + agentLabel(roles[task]) + ' finding';
     }
   }

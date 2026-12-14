@@ -58,6 +58,10 @@ const inboxTool = {
   name: 'dosai_read_inbox', description: 'Read the pending findings together once both reviews finish.',
   inputSchema: objectSchema({}),
 };
+const receiptTool = {
+  name: 'dosai_confirm_inbox', description: 'Confirm receipt of this packet without acknowledging any finding.',
+  inputSchema: objectSchema({ generation: { type: 'string' } }, ['generation']),
+};
 const ackTool = {
   name: 'dosai_acknowledge_result', description: 'Acknowledge the approved finding from this inbox read.',
   inputSchema: objectSchema({
@@ -145,7 +149,7 @@ export function createPilotBroker(project, { clock, lifetimeMs, reviewer } = {})
 
 export function resumableRoleReviewTask(project, saved) {
   const roles = project.roleReview?.roles;
-  if (!roles?.test || !project.claimExecution || saved.phase !== 'running' ||
+  if (!roles?.test || !project.claimExecution || saved.legacyInbox || saved.phase !== 'running' ||
       saved.events.length !== 5 || saved.contextReceipts?.length !== 2) return undefined;
   const taskIds = ['review', 'test'];
   if (!taskIds.every(task => saved.contextReceipts.some(receipt => receipt.task === task &&
@@ -183,7 +187,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     : resumeTask === undefined
       ? initial.phase === 'running' && initial.tasks.review.status !== 'complete'
       : resumeTask === resumableRoleReviewTask(project, initial);
-  if (!eligible) {
+  if (!eligible || initial.legacyInbox || initial.deliveryUnconfirmed) {
     throw new Error('An admitted synthetic project is required.');
   }
   const requireClaim = inboxOnly ? project.executionFence() : undefined;
@@ -236,6 +240,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     const lease = ++generation;
     const resultsRead = new Set();
     let deliveryGeneration;
+    let received = false;
     leases.set(actor, lease);
 
     function requireLease() {
@@ -264,16 +269,23 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
         if (!keysAre(args, []) || deliveryGeneration) throw new Error('Inbox read rejected.');
         const saved = readScoped(true);
         if (saved.phase === 'running') return { status: 'waiting' };
-        const items = saved.leadInbox.items.filter(item => !item.acknowledged);
-        if (inboxOnly && !items.some(item => item.deliveryId === acknowledgeId)) {
-          throw new Error('The approved delivery is no longer pending.');
-        }
-        deliveryGeneration = randomBytes(16).toString('hex');
+        const token = randomBytes(16).toString('hex');
+        const items = writer.transfer(token, false, acknowledgeId);
+        deliveryGeneration = token;
         return { status: 'ready', generation: deliveryGeneration, items, ...(inboxOnly ? { acknowledgeId } : {}) };
+      }
+      if (name === receiptTool.name) {
+        requireLease();
+        if (!deliveryGeneration || received || !keysAre(args, ['generation']) || args.generation !== deliveryGeneration) {
+          throw new Error('Lead receipt rejected.');
+        }
+        writer.transfer(deliveryGeneration, true, acknowledgeId);
+        received = true;
+        return { received };
       }
       if (name === ackTool.name) {
         requireLease();
-        if (!deliveryGeneration || !keysAre(args, ['deliveryId', 'resultDigest', 'generation']) ||
+        if (!received || !keysAre(args, ['deliveryId', 'resultDigest', 'generation']) ||
             args.generation !== deliveryGeneration || args.deliveryId !== acknowledgeId) {
           throw new Error('Lead acknowledgment rejected.');
         }
@@ -343,7 +355,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     bind(actor) {
       if (inboxOnly) {
         if (actor !== roles.lead) throw new Error('Lead endpoint required.');
-        return bindScoped(actor, [inboxTool, ackTool]);
+        return bindScoped(actor, [inboxTool, receiptTool, ackTool]);
       }
       if (resumeTask !== undefined) {
         if (actor !== roles[resumeTask]) throw new Error('Resume endpoint rejected.');
@@ -352,7 +364,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
       }
       if (actor === roles.lead) {
         const catalog = leadTools(paired);
-        if (initial.leadInbox) catalog.push(inboxTool);
+        if (initial.leadInbox) catalog.push(inboxTool, receiptTool);
         return bindScoped(actor, catalog);
       }
       const task = paired && actor === roles.test ? 'test' : 'review';
