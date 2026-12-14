@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readPinnedContextSection } from '../context/context.mjs';
 
 // Only a trusted supervisor may call bind(). It is not part of the agent API.
@@ -53,6 +54,16 @@ const readTool = {
   inputSchema: objectSchema({}),
 };
 const contextTool = 'dosai_context_get';
+const inboxTool = {
+  name: 'dosai_read_inbox', description: 'Read the pending findings together once both reviews finish.',
+  inputSchema: objectSchema({}),
+};
+const ackTool = {
+  name: 'dosai_acknowledge_result', description: 'Acknowledge the approved finding from this inbox read.',
+  inputSchema: objectSchema({
+    deliveryId: { type: 'string' }, resultDigest: { type: 'string' }, generation: { type: 'string' },
+  }, ['deliveryId', 'resultDigest', 'generation']),
+};
 
 function leadTools(paired) {
   const properties = paired ? { task: { enum: ['review', 'test'] } } : {};
@@ -98,6 +109,11 @@ function keysAre(value, expected) {
 
 function requireScope(saved, roles, taskIds) {
   if (Object.keys(roles).some(role => saved.roles[role] !== roles[role]) ||
+      (saved.leadInbox && saved.contextReceipts.some(receipt => {
+        const expected = fixtures[receipt.task].context;
+        return receipt.id !== expected.id || receipt.section !== expected.section ||
+          receipt.catalogSha256 !== expected.catalogSha256;
+      })) ||
       saved.events.some(event => {
         if (!taskIds.includes(event.task)) return true;
         const fixture = fixtures[event.task];
@@ -146,26 +162,31 @@ export function resumableRoleReviewTask(project, saved) {
   return undefined;
 }
 
-export function createRoleReviewBroker(project, { clock, lifetimeMs, resumeTask } = {}) {
+export function createRoleReviewBroker(project, { clock, lifetimeMs, resumeTask, acknowledgeId } = {}) {
   if (project.mode !== 'role-review' || !project.roleReview) {
     throw new Error('A dedicated role review project is required.');
   }
-  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs, resumeTask });
+  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs, resumeTask, acknowledgeId });
 }
 
-function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000, resumeTask }) {
+function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000, resumeTask, acknowledgeId }) {
   const roleReview = project.mode === 'role-review';
   const paired = roleReview && roles.test !== undefined;
   const leadMayReadResult = project.mode === 'local-mcp-review' || roleReview;
   const taskIds = paired ? ['review', 'test'] : ['review'];
   const initial = project.snapshot();
   requireScope(initial, roles, taskIds);
-  const eligible = resumeTask === undefined
-    ? initial.phase === 'running' && initial.tasks.review.status !== 'complete'
-    : resumeTask === resumableRoleReviewTask(project, initial);
+  const inboxOnly = acknowledgeId !== undefined;
+  const eligible = inboxOnly
+    ? resumeTask === undefined && initial.phase === 'complete' &&
+      initial.leadInbox?.items.some(item => !item.acknowledged && item.deliveryId === acknowledgeId)
+    : resumeTask === undefined
+      ? initial.phase === 'running' && initial.tasks.review.status !== 'complete'
+      : resumeTask === resumableRoleReviewTask(project, initial);
   if (!eligible) {
     throw new Error('An admitted synthetic project is required.');
   }
+  const requireClaim = inboxOnly ? project.executionFence() : undefined;
   if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 600_000) {
     throw new Error('Invalid pilot lifetime.');
   }
@@ -183,6 +204,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
   }
 
   function requireOpen() {
+    requireClaim?.();
     const now = clock();
     if (!Number.isFinite(now) || now < last || now >= deadline) revoke();
     last = now;
@@ -207,11 +229,13 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
   function bindScoped(actor, catalog, boundTask = 'review') {
     requireOpen();
     const isLead = actor === roles.lead;
-    if ((!isLead && actor !== roles[boundTask]) || leases.has(actor) || readProject().phase !== 'running') {
+    if ((!isLead && actor !== roles[boundTask]) || leases.has(actor) ||
+        readProject().phase !== (inboxOnly ? 'complete' : 'running')) {
       throw new Error('Pilot endpoint rejected.');
     }
     const lease = ++generation;
     const resultsRead = new Set();
+    let deliveryGeneration;
     leases.set(actor, lease);
 
     function requireLease() {
@@ -236,6 +260,25 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     });
     function call(name, args) {
       if (!catalog.some(entry => entry.name === name)) throw new Error('Tool rejected.');
+      if (name === inboxTool.name) {
+        if (!keysAre(args, []) || deliveryGeneration) throw new Error('Inbox read rejected.');
+        const saved = readScoped(true);
+        if (saved.phase === 'running') return { status: 'waiting' };
+        const items = saved.leadInbox.items.filter(item => !item.acknowledged);
+        if (inboxOnly && !items.some(item => item.deliveryId === acknowledgeId)) {
+          throw new Error('The approved delivery is no longer pending.');
+        }
+        deliveryGeneration = randomBytes(16).toString('hex');
+        return { status: 'ready', generation: deliveryGeneration, items, ...(inboxOnly ? { acknowledgeId } : {}) };
+      }
+      if (name === ackTool.name) {
+        requireLease();
+        if (!deliveryGeneration || !keysAre(args, ['deliveryId', 'resultDigest', 'generation']) ||
+            args.generation !== deliveryGeneration || args.deliveryId !== acknowledgeId) {
+          throw new Error('Lead acknowledgment rejected.');
+        }
+        return writer.acknowledge(args);
+      }
       const selectsTask = paired && isLead;
       const task = selectsTask ? args?.task : boundTask;
       if (!taskIds.includes(task)) throw new Error('Review task rejected.');
@@ -247,7 +290,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
         const saved = readScoped(allowResult);
         const completed = paired ? saved.tasks[task].status === 'complete' : saved.phase === 'complete';
         if (completed) {
-          if (!allowResult) throw new Error('Pilot project closed.');
+          if (!allowResult || saved.leadInbox) throw new Error('Pilot project closed.');
           resultsRead.add(task);
         }
         return projectView(saved, task);
@@ -286,7 +329,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
     return Object.freeze({
       tools() {
-        readScoped();
+        readScoped(inboxOnly);
         return structuredClone(catalog);
       },
       call,
@@ -298,12 +341,20 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
 
   return Object.freeze({
     bind(actor) {
+      if (inboxOnly) {
+        if (actor !== roles.lead) throw new Error('Lead endpoint required.');
+        return bindScoped(actor, [inboxTool, ackTool]);
+      }
       if (resumeTask !== undefined) {
         if (actor !== roles[resumeTask]) throw new Error('Resume endpoint rejected.');
         const catalog = specialistTools(fixtures[resumeTask], true).filter(entry => entry.name !== 'dosai_report_review');
         return bindScoped(actor, catalog, resumeTask);
       }
-      if (actor === roles.lead) return bindScoped(actor, leadTools(paired));
+      if (actor === roles.lead) {
+        const catalog = leadTools(paired);
+        if (initial.leadInbox) catalog.push(inboxTool);
+        return bindScoped(actor, catalog);
+      }
       const task = paired && actor === roles.test ? 'test' : 'review';
       return bindScoped(actor, specialistTools(fixtures[task], roleReview), task);
     },

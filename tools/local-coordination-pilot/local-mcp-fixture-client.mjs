@@ -33,6 +33,22 @@ async function waitFor(status, args = {}) {
   throw new Error('Did not observe the expected shared task state.');
 }
 
+async function receiveFindings() {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const packet = await invoke('dosai_read_inbox');
+    if (packet.status === 'ready') {
+      for (const item of packet.items) {
+        assert.equal(item.note, item.task === 'test' ? 'The test suite lacks an empty-input case.' :
+          'The fixture needs an empty-input check.');
+      }
+      return packet;
+    }
+    assert.equal(packet.status, 'waiting');
+    await delay(25);
+  }
+  throw new Error('The combined review did not arrive.');
+}
+
 try {
   const initialized = await request('initialize', {
     protocolVersion: '2025-06-18', clientInfo: { name: 'offline-fixture', version: '1' }, capabilities: {},
@@ -40,16 +56,29 @@ try {
   assert.equal(initialized.result.protocolVersion, '2025-06-18');
   process.send('{"jsonrpc":"2.0","method":"notifications/initialized"}');
   const role = process.argv[2];
-  if (role === 'lead' || role === 'paired-lead') {
+  if (role === 'inbox-lead') {
+    const { items, generation, acknowledgeId } = await receiveFindings();
+    const { deliveryId, resultDigest } = items.find(item => item.deliveryId === acknowledgeId);
+    assert.deepEqual(await invoke('dosai_acknowledge_result', { deliveryId, resultDigest, generation }),
+      { deliveryId, acknowledged: true });
+  } else if (role === 'lead' || role === 'paired-lead') {
     const assignments = role === 'paired-lead' ? [{ task: 'review' }, { task: 'test' }] : [{}];
+    const combined = role === 'paired-lead' &&
+      (await request('tools/list')).result.tools.some(tool => tool.name === 'dosai_read_inbox');
     for (const args of assignments) {
       const before = await invoke('dosai_read_project', args);
       await invoke('dosai_assign_review', { ...args, expectedRevision: before.revision });
     }
-    for (const args of assignments) {
-      const expected = args.task === 'test' ? 'The test suite lacks an empty-input case.' :
-        'The fixture needs an empty-input check.';
-      assert.equal((await waitFor('complete', args)).note, expected);
+    if (combined) {
+      const packet = await receiveFindings();
+      assert.deepEqual(packet.items.map(item => item.task).sort(), ['review', 'test']);
+      assert.equal(packet.acknowledgeId, undefined);
+    } else {
+      for (const args of assignments) {
+        const expected = args.task === 'test' ? 'The test suite lacks an empty-input case.' :
+          'The fixture needs an empty-input check.';
+        assert.equal((await waitFor('complete', args)).note, expected);
+      }
     }
   } else {
     assert.ok(['specialist', 'scoped-specialist', 'coverage-specialist', 'resume-coverage', 'resume-review'].includes(role));

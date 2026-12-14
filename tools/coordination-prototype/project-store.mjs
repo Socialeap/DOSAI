@@ -1,5 +1,6 @@
 import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { addDelivery, createInbox, readInbox } from './lead-inbox.mjs';
 import { parseRoleReviewConfig } from './role-review-config.mjs';
 import './session.js';
 
@@ -63,6 +64,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
       db.exec(`CREATE TABLE team (
           id INTEGER PRIMARY KEY CHECK(id = 1),
           lead TEXT NOT NULL, reviewer TEXT NOT NULL, ${scopeColumn} TEXT NOT NULL,
+          ${paired ? 'session_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),' : ''}
           stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0, 1))
         ) STRICT;
         CREATE TABLE event (
@@ -81,12 +83,16 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           reviewer TEXT NOT NULL, document_id TEXT NOT NULL, section TEXT NOT NULL,
           source_sha256 TEXT NOT NULL, catalog_sha256 TEXT NOT NULL
         ) STRICT;
-        PRAGMA user_version=${paired ? 3 : 1};`);
+        PRAGMA user_version=${paired ? 4 : 1};`);
+        if (paired) createInbox(db);
       }
     });
     if (roleReview) {
       schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
-      if (!(paired ? [2, 3] : [0, 1]).includes(schemaVersion)) throw new Error('Unknown role review schema.');
+      if (!(paired ? [2, 3, 4] : [0, 1]).includes(schemaVersion)) throw new Error('Unknown role review schema.');
+      if (paired && schemaVersion < 4 && db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'lead_delivery'").get()) {
+        throw new Error('Inconsistent role review schema.');
+      }
       snapshot();
     }
   } catch (error) {
@@ -118,7 +124,8 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   }
 
   function read() {
-    const team = db.prepare(`SELECT lead, reviewer, ${scopeColumn}, stopped FROM team WHERE id = 1`).get();
+    const team = db.prepare(`SELECT lead, reviewer, ${scopeColumn}, stopped
+      ${schemaVersion === 4 ? ', session_id' : ''} FROM team WHERE id = 1`).get();
     const roles = team ? {
       lead: team.lead, review: team.reviewer, ...(!roleReview || paired ? { test: paired ? defaultTeam.test : team.tester } : {}),
     } : defaultTeam;
@@ -144,10 +151,12 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     });
     const board = Object.fromEntries(taskIds.map(id => [id, taskState(events, id)]));
     const complete = taskIds.every(id => board[id].status === 'complete');
-    const phase = !team ? 'idle' : complete ? 'complete' : team.stopped ? 'stopped' : 'running';
+    const phase = !team ? 'idle' : team.stopped ? 'stopped' : complete ? 'complete' : 'running';
+    const contextReceipts = roleReview ? readContextReceipts(events, roles) : undefined;
     return {
       phase, roles, tasks: board, events, revision: events.length + (team?.stopped ?? 0),
-      ...(roleReview ? { contextReceipts: readContextReceipts(events, roles) } : {}),
+      ...(roleReview ? { contextReceipts } : {}),
+      ...(schemaVersion === 4 ? { leadInbox: readInbox(db, team, events, contextReceipts) } : {}),
     };
   }
 
@@ -189,6 +198,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
   }
 
   function forActor(actor, assertAdmitted = () => {}) {
+    const leadClaim = schemaVersion === 4 && actor === defaultTeam.lead && execution ? executionFence() : undefined;
     const known = roleReview ? roleReview.profileLabels : names;
     if (typeof actor !== 'string' || !Object.hasOwn(known, actor)) throw new Error('Unknown actor.');
     function update({ task, type, expectedRevision, note }) {
@@ -210,7 +220,26 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         }
         assertAdmitted(current);
         db.prepare('INSERT INTO event (task, type, actor, note) VALUES (?, ?, ?, ?)').run(task, type, actor, note.trim());
+        if (schemaVersion === 4 && type === 'result') addDelivery(db, current, task);
         return read();
+      });
+    }
+    function acknowledge({ deliveryId, resultDigest, generation }) {
+      return transaction('BEGIN IMMEDIATE', () => {
+        leadClaim();
+        const current = read();
+        const item = current.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
+        if (current.phase !== 'complete' || actor !== current.roles.lead ||
+            !item || item.resultDigest !== resultDigest || typeof generation !== 'string' ||
+            !/^[a-f0-9]{32}$/.test(generation)) throw new Error('Lead acknowledgment rejected.');
+        assertAdmitted(current);
+        if (!item.acknowledged) {
+          const { changes } = db.prepare(`UPDATE lead_delivery SET acknowledged_generation = ?
+            WHERE delivery_id = ? AND acknowledged_generation IS NULL`)
+            .run(generation, deliveryId);
+          if (changes !== 1) throw new Error('Acknowledgment was not saved.');
+        }
+        return { deliveryId, acknowledged: true };
       });
     }
     function recordContextRead({ task = 'review', id, section, sourceSha256, catalogSha256 }) {
@@ -235,12 +264,16 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
           .run(paired ? task : 1, actor, id, section, sourceSha256, catalogSha256);
       });
     }
-    return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}) });
+    return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}),
+      ...(leadClaim ? { acknowledge } : {}) });
   }
 
   function stop() {
     return transaction('BEGIN IMMEDIATE', () => {
-      if (read().phase === 'running') db.exec('UPDATE team SET stopped = 1 WHERE id = 1');
+      const current = read();
+      if (current.phase === 'running' || (current.phase === 'complete' && current.leadInbox?.pending)) {
+        db.exec('UPDATE team SET stopped = 1 WHERE id = 1');
+      }
       return read();
     });
   }
@@ -276,8 +309,17 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
     };
   }
 
+  function executionFence() {
+    const owner = execution;
+    if (!owner) throw new Error('An active review claim is required.');
+    return () => {
+      if (execution !== owner) throw new Error('Review execution expired.');
+    };
+  }
+
   return Object.freeze({
-    mode, ...(roleReview ? { roleReview } : {}), ...(schemaVersion === 3 ? { claimExecution } : {}),
+    mode, ...(roleReview ? { roleReview } : {}), ...(schemaVersion >= 3 ? { claimExecution } : {}),
+    ...(schemaVersion === 4 ? { executionFence } : {}),
     snapshot, start, forActor, stop,
     close() {
       execution?.close();

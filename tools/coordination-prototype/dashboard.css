@@ -152,6 +152,9 @@ select {
 .project-board li + li { border-top: 1px solid var(--border); }
 .project-board input { margin: 3px 0 0; accent-color: var(--lead); }
 .project-board p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.finding { display: grid; justify-items: end; gap: 6px; }
+.finding button { padding: 6px 10px; font-size: .8rem; color: var(--lead); }
+.finding span[data-acknowledged="true"] { color: var(--lead); }
 [data-mode="project"] .title-row { margin: 24px 0 18px; }
 [data-mode="project"] .graph { padding: clamp(12px, 3vw, 26px); }
 [data-mode="project"] .node { min-height: 0; padding: 14px; gap: 6px; }
@@ -191,6 +194,6 @@ li strong { display: inline-block; margin-right: 10px; color: #e7ebe8; font-size
   .link[data-direction="specialist"] i { top: 0; left: -4px; transform: rotate(-45deg); }
   .link-label { min-height: 0; margin: 0; }
   .project-board li { grid-template-columns: auto 1fr; }
-  .project-board li span { grid-column: 2; }
+  .finding { grid-column: 2; justify-items: start; }
   [data-review-mode="managed"][data-paired-review="false"] .graph { grid-template-columns: minmax(0, 1fr); }
 }

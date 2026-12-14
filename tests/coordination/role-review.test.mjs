@@ -159,7 +159,7 @@ test('earlier two-reviewer projects retain their checkpoint without becoming eli
   const { path, roleConfig, checkpoint, close } = interruptedPair(t);
   close();
   const legacy = new DatabaseSync(path);
-  legacy.exec('PRAGMA user_version=2;');
+  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; PRAGMA user_version=2;');
   legacy.close();
   const reopened = openProject(path, { mode, roleConfig });
   t.after(() => reopened.close());
@@ -168,7 +168,9 @@ test('earlier two-reviewer projects retain their checkpoint without becoming eli
   });
   assert.equal(review.view().resumeReviewer, undefined);
   assert.equal((await review.resume()).phase, 'running');
-  assert.deepEqual(reopened.snapshot(), checkpoint);
+  const { leadInbox, ...original } = checkpoint;
+  assert.equal(leadInbox.pending, 1);
+  assert.deepEqual(reopened.snapshot(), original);
 });
 
 test('a config-only reviewer swap keeps the same approval, dashboard flow, and persisted result', async t => {
@@ -478,6 +480,261 @@ test('reviewers cannot cross assignments or context scopes, even when their task
   assert.throws(() => a.call('dosai_context_get', reviewScope), /closed|revoked/i);
   assert.throws(() => b.call('dosai_context_get', testScope), /closed|revoked/i);
   assert.deepEqual(project.snapshot(), stopped);
+});
+
+function reopenPair(t, { path, roleConfig }) {
+  const project = openProject(path, { mode, roleConfig });
+  t.after(() => project.close());
+  return project;
+}
+
+test('one lead inbox combines two results after approved Resume and remembers each acknowledgment across launches', async t => {
+  const fixture = interruptedPair(t);
+  const first = fixture.checkpoint.leadInbox.items[0];
+  assert.equal(first.task, 'review');
+  assert.equal(first.acknowledged, false);
+  fixture.close();
+  const plans = [];
+  let allow = false;
+  function confirm(plan) {
+    plans.push(plan);
+    return allow;
+  }
+  const project = reopenPair(t, fixture);
+  let observe;
+  const review = reviewModule.createRoleBasedFixtureReview(project, state => observe(state), { confirm });
+  let clicked;
+  const { nodes } = mountDashboard({ dosaiProject: {
+    async view() { return review.view(); },
+    subscribe(receive) { observe = receive; },
+    acknowledge(id) { return clicked = review.acknowledge(id); },
+  } });
+  await setImmediate();
+  assert.deepEqual(project.snapshot(), fixture.checkpoint);
+  assert.equal(nodes.get('ack-review').hidden, true);
+  assert.equal(plans.length, 0);
+  await review.acknowledge(first.deliveryId);
+  assert.equal(plans.length, 0);
+  assert.equal((await review.resume()).notice, 'Resume declined');
+  assert.deepEqual(project.snapshot(), fixture.checkpoint);
+  allow = true;
+  const saved = await review.resume();
+  assert.equal(saved.phase, 'complete', saved.notice);
+  assert.equal(saved.leadInbox.pending, 2);
+  assert.deepEqual(saved.leadInbox.items[0], first);
+  const second = saved.leadInbox.items[1];
+  assert.equal(second.task, 'test');
+  assert.equal(nodes.get('project-title').textContent, 'Lead inbox · Lead fixture');
+  assert.equal(nodes.get('project-revision').textContent, '2 pending');
+  assert.equal(nodes.get('stop').disabled, false);
+  assert.deepEqual(plans.map(plan => plan.mode), ['offline-local-mcp-resume', 'offline-local-mcp-resume']);
+
+  allow = false;
+  assert.equal((await review.acknowledge(first.deliveryId)).notice, 'Acknowledgment declined');
+  assert.deepEqual(project.snapshot().leadInbox, saved.leadInbox);
+  allow = true;
+  nodes.get('ack-review').trigger('click');
+  await clicked;
+  assert.equal(nodes.get('ack-review').hidden, true);
+  assert.equal(nodes.get('ack-test').disabled, false);
+  assert.equal(nodes.get('project-revision').textContent, '1 pending');
+  const plan = plans.at(-1);
+  assert.equal(plan.mode, 'offline-lead-acknowledgment');
+  assert.equal(plan.lead, 'lead-fixture');
+  assert.equal(plan.externalCostLimitCents, 0);
+  assert.equal(plan.deliveryId, first.deliveryId);
+  assert.equal(plan.resultDigest, first.resultDigest);
+  assert.notEqual(plans.at(-2).attemptId, plan.attemptId);
+  await review.shutdown();
+
+  const next = reopenPair(t, fixture);
+  const restored = reviewModule.createRoleBasedFixtureReview(next, () => {}, { confirm });
+  await restored.run();
+  await restored.resume();
+  await restored.acknowledge(first.deliveryId);
+  await restored.acknowledge('wrong-project');
+  assert.equal(plans.length, 4);
+  assert.deepEqual(restored.view().leadInbox.items.filter(item => !item.acknowledged), [second]);
+  const release = next.claimExecution();
+  const reader = brokerModule.createRoleReviewBroker(next, { acknowledgeId: second.deliveryId }).bind('lead-fixture');
+  assert.deepEqual(reader.call('dosai_read_inbox', {}).items, [second]);
+  reader.close();
+  release();
+  assert.equal(next.snapshot().leadInbox.pending, 1);
+  assert.equal((await restored.acknowledge(second.deliveryId)).leadInbox.pending, 0);
+  assert.equal(plans.length, 5);
+  const final = reopenPair(t, fixture).snapshot();
+  assert.deepEqual(final.events, saved.events);
+  assert.deepEqual(final.contextReceipts, saved.contextReceipts);
+  assert.deepEqual(final.tasks, saved.tasks);
+  assert.deepEqual(final.leadInbox.items, [first, second].map(item => ({ ...item, acknowledged: true })));
+});
+
+test('a lead gets a single combined read only after both results and no implicit acknowledgment', t => {
+  const { project } = fresh(t, twoReviewerConfig());
+  project.claimExecution();
+  project.start(project.snapshot().roles);
+  const broker = brokerModule.createRoleReviewBroker(project);
+  const lead = broker.bind('lead-fixture');
+  const read = 'dosai_read_inbox';
+  for (const [task, actor, id, section, note] of [
+    ['test', 'reviewer-b', 'security', 'phase-zero', 'missing_coverage'],
+    ['review', 'reviewer-a', 'live-plan', 'delivery-rules', 'missing_validation'],
+  ]) {
+    const reviewer = broker.bind(actor);
+    assert.throws(() => reviewer.call(read, {}), /tool rejected/i);
+    const assigned = lead.call('dosai_assign_review', { task, expectedRevision: 0 });
+    reviewer.call('dosai_context_get', { id, section });
+    const progress = reviewer.call('dosai_report_review', { expectedRevision: assigned.revision, note: 'checking' });
+    assert.deepEqual(lead.call(read, {}), { status: 'waiting' });
+    reviewer.call('dosai_complete_review', { expectedRevision: progress.revision, note });
+    assert.throws(() => lead.call('dosai_read_project', { task }), /closed/i);
+  }
+  const packet = lead.call(read, {});
+  assert.deepEqual(packet.items.map(item => item.task), ['test', 'review']);
+  assert.throws(() => lead.call(read, {}), /rejected/i);
+  assert.throws(() => lead.call('dosai_acknowledge_result', {}), /tool rejected/i);
+  assert.equal(project.snapshot().leadInbox.pending, 2);
+});
+
+test('lead acknowledgment is scoped to an exact read, session, claim, generation and approved finding', async t => {
+  const fixture = fresh(t, twoReviewerConfig());
+  const { project } = fixture;
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });
+  const saved = await review.run();
+  assert.equal(saved.phase, 'complete', saved.notice);
+  const [first, second] = saved.leadInbox.items;
+  const options = { acknowledgeId: first.deliveryId };
+  const bind = () => brokerModule.createRoleReviewBroker(project, options);
+  assert.throws(bind, /claim/i);
+  const release = project.claimExecution();
+  const broker = bind();
+  assert.throws(() => broker.bind(first.reviewer), /lead endpoint/i);
+  const lead = broker.bind(saved.roles.lead);
+  assert.deepEqual(lead.tools().map(tool => tool.name), ['dosai_read_inbox', 'dosai_acknowledge_result']);
+  const ack = 'dosai_acknowledge_result';
+  const read = 'dosai_read_inbox';
+  const args = { deliveryId: first.deliveryId, resultDigest: first.resultDigest };
+  assert.throws(() => lead.call(ack, args));
+  assert.throws(() => lead.call(read, { task: 'review' }));
+  const packet = lead.call(read, {});
+  assert.deepEqual(packet.items, saved.leadInbox.items);
+  assert.throws(() => lead.call(read, {}));
+  const message = { ...args, generation: packet.generation };
+  for (const change of [
+    { resultDigest: second.resultDigest }, { generation: '0'.repeat(32) }, { actor: saved.roles.lead },
+    { deliveryId: second.deliveryId, resultDigest: second.resultDigest },
+  ]) assert.throws(() => lead.call(ack, { ...message, ...change }));
+  assert.deepEqual(project.snapshot().leadInbox, saved.leadInbox);
+  lead.close();
+  const replacement = broker.bind(saved.roles.lead);
+  const next = replacement.call(read, {});
+  assert.notEqual(next.generation, packet.generation);
+  assert.throws(() => lead.call(ack, message));
+  assert.throws(() => replacement.call(ack, message));
+  release();
+  const releaseNext = project.claimExecution();
+  assert.throws(() => replacement.call(ack, { ...args, generation: next.generation }), /expired/i);
+  const latest = bind().bind(saved.roles.lead);
+  const { generation } = latest.call(read, {});
+  const receipt = latest.call(ack, { ...args, generation });
+  assert.deepEqual(latest.call(ack, { ...args, generation }), receipt);
+  assert.equal(project.snapshot().leadInbox.pending, 1);
+  releaseNext();
+  const other = fresh(t, twoReviewerConfig());
+  const otherReview = reviewModule.createRoleBasedFixtureReview(other.project, () => {}, { confirm: approved });
+  await otherReview.run();
+  assert.throws(() => brokerModule.createRoleReviewBroker(other.project, options), /admitted/i);
+  assert.equal((await otherReview.acknowledge(first.deliveryId)).leadInbox.pending, 2);
+});
+
+test('Stop revokes an already read lead packet, leaves both findings intact and persists after reopen', async t => {
+  const fixture = fresh(t, twoReviewerConfig());
+  const { project } = fixture;
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });
+  const saved = await review.run();
+  const { deliveryId, resultDigest } = saved.leadInbox.items[0];
+  const release = project.claimExecution();
+  const lead = brokerModule.createRoleReviewBroker(project, { acknowledgeId: deliveryId }).bind(saved.roles.lead);
+  const { generation } = lead.call('dosai_read_inbox', {});
+  reopenPair(t, fixture).stop();
+  assert.throws(() => lead.call('dosai_acknowledge_result', { deliveryId, resultDigest, generation }), /rejected/i);
+  release();
+  fixture.close();
+  const next = reopenPair(t, fixture);
+  const restored = reviewModule.createRoleBasedFixtureReview(next, () => {}, { confirm: assert.fail });
+  assert.equal((await restored.acknowledge(deliveryId)).phase, 'stopped');
+  assert.equal((await restored.run()).phase, 'stopped');
+  assert.deepEqual(next.snapshot().events, saved.events);
+  assert.deepEqual(next.snapshot().contextReceipts, saved.contextReceipts);
+  assert.deepEqual(next.snapshot().leadInbox, saved.leadInbox);
+});
+
+test('Quit cancels outstanding approval without sealing the checkpoint or accepting a late decision', async t => {
+  const fixture = interruptedPair(t);
+  fixture.close();
+  const project = reopenPair(t, fixture);
+  let pending;
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, {
+    confirm(_plan, _digest, signal) {
+      return new Promise(resolve => {
+        signal.addEventListener('abort', () => resolve(true), { once: true });
+        pending = true;
+      });
+    },
+  });
+  const resume = review.resume();
+  await setImmediate();
+  assert.equal(pending, true);
+  await review.shutdown();
+  await resume;
+  assert.deepEqual(project.snapshot(), fixture.checkpoint);
+  const approvedReview = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });
+  const saved = await approvedReview.resume();
+  assert.equal(saved.leadInbox.pending, 2);
+  pending = false;
+  const ack = review.acknowledge(saved.leadInbox.items[0].deliveryId);
+  await setImmediate();
+  assert.equal(pending, true);
+  await review.shutdown();
+  await ack;
+  const restored = reopenPair(t, fixture).snapshot();
+  assert.equal(restored.phase, 'complete');
+  assert.deepEqual(restored.leadInbox, saved.leadInbox);
+  assert.deepEqual(restored.events, saved.events);
+});
+
+test('v3 projects keep their existing Resume support without creating or retrofitting an inbox', async t => {
+  const fixture = interruptedPair(t);
+  fixture.close();
+  const legacy = new DatabaseSync(fixture.path);
+  legacy.exec('DROP TABLE lead_delivery; ALTER TABLE team DROP COLUMN session_id; PRAGMA user_version=3;');
+  legacy.close();
+  const project = reopenPair(t, fixture);
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });
+  assert.equal(review.acknowledge, undefined);
+  assert.equal(review.view().resumeReviewer, 'reviewer-b');
+  assert.equal((await review.resume()).phase, 'complete');
+  assert.equal(project.snapshot().leadInbox, undefined);
+  const db = new DatabaseSync(fixture.path, { readOnly: true });
+  t.after(() => db.close());
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'lead_delivery'").get(), undefined);
+});
+
+test('result and pending item commit atomically and changed saved findings fail closed', t => {
+  const fixture = interruptedPair(t);
+  const db = new DatabaseSync(fixture.path);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER refuse BEFORE INSERT ON lead_delivery BEGIN SELECT RAISE(ABORT, 'forced delivery failure'); END");
+  assert.throws(() => fixture.project.forActor('reviewer-b').update({
+    task: 'test', type: 'result', expectedRevision: fixture.checkpoint.tasks.test.revision,
+    note: 'The test suite lacks an empty-input case.',
+  }), /forced delivery failure/);
+  assert.deepEqual(fixture.project.snapshot(), fixture.checkpoint);
+  db.exec("UPDATE event SET note = 'Changed finding' WHERE type = 'result'");
+  assert.throws(() => fixture.project.snapshot(), /invalid saved lead delivery/i);
+  assert.throws(() => openProject(fixture.path, { mode, roleConfig: fixture.roleConfig }), /invalid saved lead delivery/i);
 });
 
 test('the desktop configuration reader rejects shared, linked, and oversized files', t => {

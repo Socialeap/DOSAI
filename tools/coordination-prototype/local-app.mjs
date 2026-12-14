@@ -13,7 +13,7 @@ import {
 
 const channels = {
   view: 'coordination:view', run: 'coordination:run', resume: 'coordination:resume',
-  stop: 'coordination:stop', update: 'coordination:update',
+  stop: 'coordination:stop', update: 'coordination:update', acknowledge: 'coordination:acknowledge',
 };
 const directory = fileURLToPath(new URL('.', import.meta.url));
 const page = new URL('index.html', import.meta.url);
@@ -92,7 +92,7 @@ async function start() {
   let lastPublished;
   function publish(record) {
     const version = record ? JSON.stringify([
-      record.phase, record.active, record.revision, record.notice, record.contextReceipts,
+      record.phase, record.active, record.revision, record.notice, record.contextReceipts, record.leadInbox,
     ]) : 'unavailable';
     if (version !== lastPublished && !contents.isDestroyed() && contents.getURL() === page.href) {
       contents.send(channels.update, record);
@@ -100,6 +100,18 @@ async function start() {
     }
   }
   async function confirm(plan, digest, signal) {
+    if (roleBased && plan.mode === 'offline-lead-acknowledgment') {
+      const labels = project.roleReview.profileLabels;
+      const decision = await dialog.showMessageBox(window, {
+        type: 'question', title: 'DOSAI lead inbox',
+        message: 'Acknowledge the finding from ' + labels[plan.reviewer] + '?',
+        detail: labels[plan.lead] + ' will read the pending findings and confirm receipt of this one only. ' +
+          'No change will be applied. This offline simulation costs $0.\n\nFinding ' +
+          plan.resultDigest.slice(0, 12) + ' · Plan ' + digest.slice(0, 12),
+        buttons: ['Cancel', 'Acknowledge'], defaultId: 0, cancelId: 0, signal,
+      });
+      return decision.response === 1;
+    }
     if (roleBased && plan.mode === 'offline-local-mcp-resume') {
       const label = project.roleReview.profileLabels[plan.reviewer];
       const receipt = plan.contextReceipt;
@@ -123,6 +135,7 @@ async function start() {
         exchange += `${labels[plan.coverageReview.reviewer]} will review test coverage and can read the security policy’s Phase 0 Boundary section. `;
       }
       exchange += 'DOSAI saves a local receipt for each read. ';
+      if (plan.leadInbox) exchange += 'The lead will read both findings together. Acknowledgment is separate. ';
     }
     const decision = await dialog.showMessageBox(window, {
       type: 'question', title: 'Approve DOSAI review',
@@ -165,6 +178,7 @@ async function start() {
   handle(channels.view, 0, controller.view);
   handle(channels.run, managed ? 0 : 1, controller.run);
   if (controller.resume) handle(channels.resume, 0, controller.resume);
+  if (controller.acknowledge) handle(channels.acknowledge, 1, controller.acknowledge);
   handle(channels.stop, 0, controller.stop);
   await window.loadFile(fileURLToPath(page));
   if (!managed) {
