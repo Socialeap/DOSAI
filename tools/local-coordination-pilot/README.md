@@ -142,6 +142,61 @@ Live use remains blocked pending account-specific identity and included-only
 spend proof, a qualified worker channel, verified cancellation and fresh
 local consent. The existing native-builder and release gates still apply.
 
+### Signed-out Codex inbox and Gemma artifact diagnostic
+
+Use this before considering a model test. It opens a disposable, idle
+App Server thread, with the pinned binary, empty profile, strict policy
+checks and network denial from the startup proof below. There is no
+`turn/start`, provider login, Gemma launch or change to the Dock app.
+
+**Offline regression checks** use Node 24.18.0 and system Python. The Node
+test checks the worker pins against the Gemma plan and runs the Python
+protocol suite with no SSH or model files.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+  node --test --test-concurrency=1 tests/coordination/codex-gemma-inbox.test.mjs
+```
+
+**Local transport only** uses the verified binary paths described below.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/python3 -I -B \
+  tools/local-coordination-pilot/codex-gemma-inbox-probe.py \
+  --local-only "$app_server_binary" "$node_binary"
+```
+
+**Two-Mac operator check** uses the same command with `--echo-only` under
+a trusted supervisor with dedicated pipes. The operator owns the existing
+host-verified SSH connection. Neither probe accepts SSH options, opens a
+listener or has access to a provider credential. Never pipe an agent's
+output into a shell.
+
+1. On the M4 wait for the single diagnostic line. Validate the exact
+   `DOSAI_GEMMA_ARTIFACT_PROBE_V1` prefix, pinned plan and fresh 64-character
+   lowercase hex challenge. This line cannot serve as a dashboard assignment.
+2. Verify the intended M1 Mac mini and run the reviewed
+   `gemma-artifact-probe.py --measure-only "$private_stage"` with isolated
+   system Python under its own Mac workload gate. Deny network, home reads,
+   writes and child creation. Limit pilot data reads to the two pinned files.
+   Send the diagnostic line once and close input. The checker measures the
+   model and archive in place. It never extracts them or uses a launch ticket.
+3. Forward only a successful checker's single exact response and close the
+   M4 input. A clean close without bytes means Stop (exit 2). A partial,
+   mismatched, late, replayed or extra reply holds the check. On transport
+   failure discard the response. Do not infer remote exit from local Stop.
+4. The M4 rechecks scope and sends a locally constructed diagnostic tag via
+   [thread/inject_items](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs).
+   It checks the same thread's metadata again and requires clean EOF,
+   process exit, group absence and private profile removal.
+
+**Interpretation.** The digest correlates data. An echo can be fabricated
+by a peer and supplies no authentication or launch authority. RPC acceptance
+and metadata readback establish transport only. They cannot prove a model
+saw the tag, woke up, returned a finding or has included usage. Require
+separate authenticated delivery, local approval, spend and cancellation
+evidence before any live use. Keep the disposable-login experiment on hold.
+
 ### Pinned App Server startup proof
 
 The local startup probe copies the pinned Apple Silicon App Server and Node
