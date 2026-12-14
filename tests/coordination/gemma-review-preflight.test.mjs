@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+
+import {
+  createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaLayoutFailure, gemmaPlanSha256, gemmaReplySchema,
+  gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
+} from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
+import { stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
+
+const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
+const sha = value => createHash('sha256').update(value).digest('hex');
+
+test('one exact fresh approval produces one bounded coverage result in the intake outcome shape', async () => {
+  let requests = 0;
+  const rehearsal = createBoundedGemmaReview({
+    async confirm(plan, planSha) {
+      assert.equal(plan, gemmaReviewPlan);
+      assert.equal(sha(JSON.stringify(plan)), planSha);
+      assert.equal(plan.maxRequests, 1);
+      assert.equal(plan.maxExternalCostCents, 0);
+      assert.equal(plan.tools || plan.network || plan.writeAuthority, false);
+      return planSha;
+    },
+    async complete(request) {
+      requests += 1;
+      assert.equal(sha(request.prompt), request.plan.fixturePromptSha256);
+      assert.equal(sha(request.schema), request.plan.replySchemaSha256);
+      assert.equal(request.prompt, gemmaFixturePrompt);
+      assert.equal(request.schema, gemmaReplySchema);
+      assert.equal(request.signal.aborted, false);
+      return expected;
+    },
+  });
+  assert.deepEqual(await rehearsal.run(), {
+    planSha256: gemmaPlanSha256, outcome: { lane: 'test-coverage', verdict: 'Findings', findings: 1 },
+  });
+  await assert.rejects(rehearsal.run(), /already used/);
+  assert.equal(requests, 1);
+});
+
+test('denial, mismatched digest, and expiry leave completion unreachable', async () => {
+  for (const answer of [false, true, '1'.repeat(64), gemmaPlanSha256]) {
+    let time = 0;
+    const rehearsal = createBoundedGemmaReview({
+      now: () => time,
+      async confirm() {
+        if (answer === gemmaPlanSha256) time = gemmaReviewPlan.approvalWindowMs;
+        return answer;
+      },
+      complete: () => assert.fail('Unapproved or expired review invoked completion'),
+    });
+    await assert.rejects(rehearsal.run(), /not approved/);
+    await assert.rejects(rehearsal.run(), /already used/);
+  }
+});
+
+test('Stop before approval or completion fences the one-shot result', async () => {
+  const approval = Promise.withResolvers();
+  const first = createBoundedGemmaReview({
+    confirm: () => approval.promise,
+    complete: () => assert.fail('Stopped review invoked completion'),
+  });
+  const waiting = first.run();
+  first.stop();
+  approval.resolve(gemmaPlanSha256);
+  await assert.rejects(waiting, { name: 'AbortError' });
+
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const second = createBoundedGemmaReview({
+    confirm: async () => gemmaPlanSha256,
+    complete({ signal }) {
+      started.resolve(signal);
+      return pending.promise;
+    },
+  });
+  const result = second.run();
+  const signal = await started.promise;
+  second.stop();
+  assert.equal(signal.aborted, true);
+  pending.resolve(expected);
+  await assert.rejects(result, { name: 'AbortError' });
+  await assert.rejects(second.run(), { name: 'AbortError' });
+});
+
+test('malformed, oversized, duplicate, extra, and semantically wrong replies fail closed', () => {
+  for (const bad of [
+    Buffer.alloc(0), Buffer.alloc(513, 32), Buffer.from('APPROVE'),
+    Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST","finding":"MISSING_EMPTY_INPUT_TEST"}'),
+    Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST","lane":"correctness"}'),
+    Buffer.from('{"finding":"UNKNOWN"}'), Buffer.from('{"finding":2}'),
+    Buffer.from('{"finding":"NO_FINDINGS"}'), Buffer.from('{"finding":"INCOMPLETE"}'),
+  ]) assert.throws(() => readGemmaFixtureOutcome(bad), /reply rejected|expected synthetic coverage gap/);
+});
+
+test('b13171 end-of-generation framing is removed once before strict reply validation', () => {
+  const trailer = Buffer.from(' [end of text]\n\n\n');
+  const framed = Buffer.concat([expected, trailer]);
+  assert.deepEqual(stripGemmaCliTrailer(framed), expected);
+  assert.strictEqual(stripGemmaCliTrailer(expected), expected);
+  assert.deepEqual(readGemmaFixtureOutcome(stripGemmaCliTrailer(framed)), {
+    lane: 'test-coverage', verdict: 'Findings', findings: 1,
+  });
+  for (const bad of [
+    Buffer.concat([trailer, expected]),
+    Buffer.concat([framed, trailer]),
+    Buffer.concat([framed, Buffer.from('extra')]),
+    Buffer.concat([expected, Buffer.from(' [end of text]\n')]),
+    Buffer.concat([Buffer.from('x'), expected, trailer]),
+    Buffer.concat([Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST","extra":true}'), trailer]),
+    Buffer.concat([expected, Buffer.alloc(512, 32), trailer]),
+  ]) assert.throws(() => readGemmaFixtureOutcome(stripGemmaCliTrailer(bad)), /reply rejected/);
+});
+
+test('a failed completion consumes the attempt', async () => {
+  const rehearsal = createBoundedGemmaReview({
+    confirm: async () => gemmaPlanSha256,
+    async complete() { throw new Error('Offline test failure'); },
+  });
+  await assert.rejects(rehearsal.run(), /Offline test failure/);
+  await assert.rejects(rehearsal.run(), /already used/);
+});
+
+
+test('Gemma memory gate preserves its threshold and reports the actual hold phase', () => {
+  const rating = percent => `System-wide memory free percentage: ${percent}%`;
+  assert.doesNotThrow(() => requireGemmaMemory(rating(70), '1\n', 'before native approval'));
+  assert.throws(() => requireGemmaMemory(rating(69), '1', 'before native approval'),
+    /before native approval.*69%.*level 1.*70%/);
+  assert.throws(() => requireGemmaMemory(rating(70), '2', 'before model launch'),
+    /before model launch.*70%.*level 2/);
+  assert.throws(() => requireGemmaMemory('', '', 'before preflight'), /unavailable.*unavailable/);
+});
+
+
+test('completion logging preserves the response channel and uses basic subprocess I/O', () => {
+  const args = gemmaReviewPlan.arguments;
+  assert.ok(args.includes('--simple-io'));
+  assert.equal(args[args.indexOf('--log-verbosity') + 1], '1');
+  assert.equal(args[args.indexOf('--log-colors') + 1], 'off');
+  assert.ok(!args.includes('--log-disable'));
+});
+
+test('layout rejection reports the pinned loader marker without leaking subprocess data', () => {
+  const marker = '0.08.872.886 E llama_model_load: error loading model: done_getting_tensors: ' +
+    'wrong number of tensors; expected 2131, got 720';
+  const stderr = Buffer.from(marker + '\n/private/fixture-path\n');
+  const incompatible = gemmaLayoutFailure({ code: 1, stderr, cmd: 'private command' });
+  assert.equal(incompatible.message,
+    'The pinned Gemma runner rejected the tensor layout. A verified text-only GGUF is required.');
+  assert.equal(incompatible.cause, undefined);
+  assert.deepEqual(Object.keys(incompatible), []);
+  for (const failure of [
+    { code: 2, stderr },
+    { code: 1, stderr: Buffer.from('unrecognized error at /private/fixture-path') },
+    { code: 1, stderr: Buffer.from('unexpected prefix ' + marker) },
+    { code: 1, stderr: Buffer.concat([stderr, Buffer.alloc(4096)]) },
+  ]) {
+    assert.equal(gemmaLayoutFailure(failure).message,
+      'The pinned Gemma model layout and memory estimate did not pass preflight.');
+  }
+});
+
+test('a one-shot receipt distinguishes worker exit from reply rejection without retaining raw output', () => {
+  const childError = Object.assign(new Error('untrusted stderr'), {
+    code: 2, stdout: Buffer.from('untrusted stdout'), stderr: Buffer.from('untrusted stderr'),
+  });
+  assert.deepEqual(gemmaFailureSummary(childError, true), { reason: 'WORKER_EXIT', exitCode: 2 });
+  assert.deepEqual(gemmaFailureSummary(childError, false), { reason: 'PRE_LAUNCH_HOLD' });
+  assert.deepEqual(gemmaFailureSummary({ signal: 'SIGKILL' }, true), {
+    reason: 'WORKER_SIGNAL', signal: 'SIGKILL',
+  });
+  assert.deepEqual(gemmaFailureSummary({ name: 'TimeoutError' }, true), { reason: 'TIMED_OUT' });
+  assert.deepEqual(gemmaFailureSummary({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, true), {
+    reason: 'WORKER_OUTPUT_LIMIT',
+  });
+  assert.throws(() => readGemmaFixtureOutcome(Buffer.from(' \n')), error => {
+    assert.deepEqual(gemmaFailureSummary(error, true), { reason: 'REPLY_EMPTY' });
+    return true;
+  });
+  assert.throws(() => readGemmaFixtureOutcome(Buffer.from('{"finding":"INCOMPLETE"}')), error => {
+    assert.deepEqual(gemmaFailureSummary(error, true), { reason: 'FIXTURE_MISMATCH' });
+    return true;
+  });
+});
