@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { join } from 'node:path';
-import { createGemmaAssignment, validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { createGemmaAssignment, validateGemmaAssignment } from './gemma-assignment-sync.mjs';
 import { openJournal } from '../../src/main/tagged-handoff/relay-journal.mjs';
 import { createGemmaLeadFixture } from './included-codex-launcher.mjs';
 import { createBoundedGemmaReview, gemmaPlanSha256, gemmaReviewPlan } from './gemma-review-preflight.mjs';

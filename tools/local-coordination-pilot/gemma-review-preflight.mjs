@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { validateGemmaAssignment } from './gemma-assignment-sync.mjs';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 
 const digest = value => createHash('sha256').update(value).digest('hex');

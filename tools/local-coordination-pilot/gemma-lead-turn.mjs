@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { validateGemmaAssignment } from './gemma-assignment-sync.mjs';
 
 // The only successful synthetic outcome admitted by readGemmaFixtureOutcome.
 // The lead gets its meaning and a reference, never the worker transcript.

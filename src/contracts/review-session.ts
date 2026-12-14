@@ -112,6 +112,8 @@ export type GemmaAssignmentState = {
   readonly assignment: GemmaAssignment;
 } & (
   { readonly status: 'awaiting-result' | 'stopped'; readonly receipt: null } |
+  { readonly status: 'm1-queued' | 'm1-waiting' | 'm1-held'; readonly receipt: null;
+    readonly linkId: string; readonly expiresAt: number } |
   { readonly status: 'completed'; readonly receipt: SavedGemmaFixture }
 );
 
@@ -125,6 +127,7 @@ export interface ReviewBridge {
   importGemmaFixture(): Promise<SavedGemmaFixture | null>;
   getGemmaAssignment(): Promise<GemmaAssignmentState | null>;
   issueGemmaAssignment(): Promise<GemmaAssignmentState | null>;
+  sendGemmaAssignment(): Promise<GemmaAssignmentState | null>;
   importGemmaAssignment(assignmentSha256: string): Promise<GemmaAssignmentState>;
   stopGemmaAssignment(assignmentSha256: string): Promise<GemmaAssignmentState>;
   stop(ref: ReviewSessionRef): Promise<ReviewSession>;

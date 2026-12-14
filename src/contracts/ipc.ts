@@ -16,6 +16,7 @@ export const REVIEW_IPC = Object.freeze({
   importGemmaFixture: 'dosai:review:import-gemma-fixture',
   getGemmaAssignment: 'dosai:review:get-gemma-assignment',
   issueGemmaAssignment: 'dosai:review:issue-gemma-assignment',
+  sendGemmaAssignment: 'dosai:review:send-gemma-assignment',
   importGemmaAssignment: 'dosai:review:import-gemma-assignment',
   stopGemmaAssignment: 'dosai:review:stop-gemma-assignment',
   stop: 'dosai:review:stop',

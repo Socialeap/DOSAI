@@ -21,6 +21,9 @@ const taggedHandoff = JSON.parse(
 const reviewIntake = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v4.json'), 'utf8'),
 );
+const gemma = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v5.json'), 'utf8'),
+);
 const policy = {
   ...baseline,
   typed_bridge: {
@@ -28,6 +31,7 @@ const policy = {
     allowed_calls: [
       ...baseline.typed_bridge.allowed_calls, ...successor.additional_allowed_calls,
       ...taggedHandoff.additional_allowed_calls, ...reviewIntake.additional_allowed_calls,
+      ...gemma.additional_allowed_calls,
     ],
   },
 };
@@ -96,8 +100,28 @@ test('offline report intake adds only the typed review reference call', () => {
   });
 });
 
+test('Gemma permits only the six local calls and an argument-free send request', () => {
+  assert.deepEqual(gemma, {
+    schema_version: 5,
+    supersedes: 'docs/architecture/renderer-authority-policy-v4.json',
+    accepted_adr: baseline.accepted_adr,
+    additional_allowed_calls: [
+      { path: 'window.dosai.review.getGemmaFixture', argument_count: 0 },
+      { path: 'window.dosai.review.importGemmaFixture', argument_count: 0 },
+      { path: 'window.dosai.review.getGemmaAssignment', argument_count: 0 },
+      { path: 'window.dosai.review.issueGemmaAssignment', argument_count: 0 },
+      { path: 'window.dosai.review.importGemmaAssignment', argument_count: 1 },
+      { path: 'window.dosai.review.stopGemmaAssignment', argument_count: 1 },
+      { path: 'window.dosai.review.sendGemmaAssignment', argument_count: 0 },
+    ],
+  });
+});
+
 test('malicious renderer fixtures fail in every forbidden authority category', () => {
   const fixtures = [
+    ['arbitrary_ipc', 'window.dosai.review.sendGemmaAssignment("other-host")'],
+    ['arbitrary_ipc', 'window.dosai.review.launchGemma()'],
+    ['arbitrary_ipc', 'const bridge = window.dosai.review; bridge.sendGemmaAssignment()'],
     ['raw_process', 'process.env.HOME'],
     ['raw_process', 'global.process'],
     ['raw_process', 'const runtime = window["process"]'],
