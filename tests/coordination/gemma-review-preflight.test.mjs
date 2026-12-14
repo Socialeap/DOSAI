@@ -10,6 +10,7 @@ import {
 import { requireGemmaStage, stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 
 const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
+const observeWorker = () => ({ available: true, externalCostCents: 0 });
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 test('the standalone text-only model identity is bound into the approval digest', () => {
@@ -43,6 +44,7 @@ test('the launcher requires a private direct pilot directory for either mode', {
 test('one exact fresh approval produces one bounded coverage result in the intake outcome shape', async () => {
   let requests = 0;
   const rehearsal = createBoundedGemmaReview({
+    observeWorker,
     async confirm(plan, planSha) {
       assert.equal(plan, gemmaReviewPlan);
       assert.equal(sha(JSON.stringify(plan)), planSha);
@@ -72,6 +74,7 @@ test('denial, mismatched digest, and expiry leave completion unreachable', async
   for (const answer of [false, true, '1'.repeat(64), gemmaPlanSha256]) {
     let time = 0;
     const rehearsal = createBoundedGemmaReview({
+      observeWorker,
       now: () => time,
       async confirm() {
         if (answer === gemmaPlanSha256) time = gemmaReviewPlan.approvalWindowMs;
@@ -87,6 +90,7 @@ test('denial, mismatched digest, and expiry leave completion unreachable', async
 test('Stop before approval or completion fences the one-shot result', async () => {
   const approval = Promise.withResolvers();
   const first = createBoundedGemmaReview({
+    observeWorker,
     confirm: () => approval.promise,
     complete: () => assert.fail('Stopped review invoked completion'),
   });
@@ -98,6 +102,7 @@ test('Stop before approval or completion fences the one-shot result', async () =
   const pending = Promise.withResolvers();
   const started = Promise.withResolvers();
   const second = createBoundedGemmaReview({
+    observeWorker,
     confirm: async () => gemmaPlanSha256,
     complete({ signal }) {
       started.resolve(signal);
@@ -111,6 +116,44 @@ test('Stop before approval or completion fences the one-shot result', async () =
   pending.resolve(expected);
   await assert.rejects(result, { name: 'AbortError' });
   await assert.rejects(second.run(), { name: 'AbortError' });
+});
+
+test('sleeping M1 and unknown or paid costs prevent dispatch, including a change during approval', async () => {
+  for (const evidence of [undefined, { available: false, externalCostCents: 0 },
+    { available: true }, { available: true, externalCostCents: '0' }, { available: true, externalCostCents: 1 }]) {
+    for (const duringApproval of [false, true]) {
+      let prompts = 0;
+      let dispatches = 0;
+      const job = createBoundedGemmaReview({
+        observeWorker: () => duringApproval && !prompts ? observeWorker() : evidence,
+        confirm() { prompts++; return gemmaPlanSha256; },
+        complete() { dispatches++; return expected; },
+      });
+      await assert.rejects(job.run(), /availability or zero cost/);
+      await assert.rejects(job.run(), /already used/);
+      assert.equal(prompts, Number(duringApproval));
+      assert.equal(dispatches, 0);
+    }
+  }
+});
+
+test('a worker asleep after dispatch cannot confirm Stop or deliver its late answer', async () => {
+  const wake = Promise.withResolvers();
+  const dispatched = Promise.withResolvers();
+  let sends = 0;
+  const job = createBoundedGemmaReview({
+    observeWorker, confirm: () => gemmaPlanSha256,
+    complete() { sends++; dispatched.resolve(); return wake.promise; },
+  });
+  const result = job.run();
+  await dispatched.promise;
+  job.stop();
+  wake.resolve(expected);
+  await assert.rejects(result, error => gemmaFailureSummary(error, true).reason === 'STOP_UNCONFIRMED');
+  await assert.rejects(job.run(), { name: 'AbortError' });
+  assert.equal(sends, 1);
+  assert.equal(gemmaFailureSummary({ name: 'AbortError' }, false).reason, 'CANCELLED_BEFORE_LAUNCH');
+  assert.equal(gemmaFailureSummary({ name: 'AbortError' }).reason, 'STOP_UNCONFIRMED');
 });
 
 test('malformed, oversized, duplicate, extra, and semantically wrong replies fail closed', () => {
@@ -144,6 +187,7 @@ test('b13171 end-of-generation framing is removed once before strict reply valid
 
 test('a failed completion consumes the attempt', async () => {
   const rehearsal = createBoundedGemmaReview({
+    observeWorker,
     confirm: async () => gemmaPlanSha256,
     async complete() { throw new Error('Offline test failure'); },
   });

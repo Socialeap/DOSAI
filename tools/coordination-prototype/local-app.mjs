@@ -93,6 +93,7 @@ async function start() {
   function publish(record) {
     const version = record ? JSON.stringify([
       record.phase, record.active, record.revision, record.notice, record.contextReceipts, record.leadInbox,
+      record.deliveryUnconfirmed, record.stopPending,
     ]) : 'unavailable';
     if (version !== lastPublished && !contents.isDestroyed() && contents.getURL() === page.href) {
       contents.send(channels.update, record);

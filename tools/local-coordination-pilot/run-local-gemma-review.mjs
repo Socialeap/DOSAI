@@ -247,6 +247,12 @@ async function run() {
     let workerIO;
     review = createBoundedGemmaReview({
       assignment,
+      // This supervisor is on the worker itself. Only its pinned sandboxed
+      // executable is reachable. The final file and memory gates still apply.
+      observeWorker: () => ({
+        available: !cancelled.signal.aborted && verifiedModel.digest === plan.modelSha256,
+        externalCostCents: 0,
+      }),
       async confirm(_plan, planSha256, signal) {
         const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
           ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',

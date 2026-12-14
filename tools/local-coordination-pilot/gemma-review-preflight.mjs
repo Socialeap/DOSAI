@@ -115,7 +115,9 @@ export function readGemmaFixtureOutcome(bytes) {
 
 export function gemmaFailureSummary(error, modelLaunchAttempted) {
   if (error instanceof GemmaReplyError) return { reason: error.reason };
-  if (error?.name === 'AbortError') return { reason: 'STOPPED' };
+  if (error?.name === 'AbortError') {
+    return { reason: modelLaunchAttempted === false ? 'CANCELLED_BEFORE_LAUNCH' : 'STOP_UNCONFIRMED' };
+  }
   if (error?.name === 'TimeoutError') return { reason: 'TIMED_OUT' };
   if (!modelLaunchAttempted) return { reason: 'PRE_LAUNCH_HOLD' };
   if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { reason: 'WORKER_OUTPUT_LIMIT' };
@@ -129,12 +131,23 @@ export function gemmaFailureSummary(error, modelLaunchAttempted) {
 }
 
 // This contract delegates native confirmation and completion to its trusted caller.
-export function createBoundedGemmaReview({ confirm, complete, now = () => performance.now(), assignment }) {
+export function createBoundedGemmaReview({ confirm, complete, observeWorker, now = () => performance.now(), assignment }) {
   const controller = new AbortController();
   const bound = assignment === undefined ? undefined : validateGemmaAssignment(assignment);
   if (bound && bound.planSha256 !== gemmaPlanSha256) throw new Error('The Gemma assignment uses a different execution plan.');
   const approvalSha256 = bound?.assignmentSha256 ?? gemmaPlanSha256;
   let attempted = false;
+
+  // Only the trusted host can attest to this local, network-disabled route.
+  // The spending ceiling is a policy limit, not evidence of actual cost.
+  function requireWorker() {
+    const worker = observeWorker?.();
+    if (worker?.available !== true || worker.externalCostCents !== 0 ||
+        gemmaReviewPlan.network !== false || gemmaReviewPlan.maxExternalCostCents !== 0) {
+      throw new Error('Gemma worker availability or zero cost is unverified.');
+    }
+    controller.signal.throwIfAborted();
+  }
 
   return Object.freeze({
     stop: () => controller.abort(),
@@ -143,9 +156,11 @@ export function createBoundedGemmaReview({ confirm, complete, now = () => perfor
       if (attempted) throw new Error('This Gemma review attempt is already used.');
       attempted = true;
 
+      requireWorker();
       const deadline = now() + gemmaReviewPlan.approvalWindowMs;
       const approval = await confirm(gemmaReviewPlan, approvalSha256, controller.signal);
       controller.signal.throwIfAborted();
+      requireWorker();
       if (now() >= deadline || approval !== approvalSha256) {
         throw new Error('The exact Gemma plan was not approved within its approval window.');
       }

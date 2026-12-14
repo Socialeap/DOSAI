@@ -266,12 +266,14 @@ test('an approved Gemma assignment admits only its own one-shot finding and rest
     complete: () => assert.fail('Tampered assignment reached completion'),
   }), /does not match its plan/);
   const denied = createBoundedGemmaReview({
+    observeWorker: () => ({ available: true, externalCostCents: 0 }),
     assignment,
     confirm: async () => gemmaPlanSha256,
     complete: () => assert.fail('Generic plan approval reached completion'),
   });
   await assert.rejects(denied.run(), /exact Gemma plan/);
   const job = createBoundedGemmaReview({
+    observeWorker: () => ({ available: true, externalCostCents: 0 }),
     assignment,
     confirm: async (_plan, digest) => {
       assert.equal(digest, assignment.assignmentSha256);
