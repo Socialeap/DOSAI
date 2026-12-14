@@ -1,0 +1,14 @@
+{
+  "schema_version": 5,
+  "supersedes": "docs/architecture/renderer-authority-policy-v4.json",
+  "accepted_adr": "docs/decisions/0001-runtime-and-privilege-boundaries.md",
+  "additional_allowed_calls": [
+    { "path": "window.dosai.review.getGemmaFixture", "argument_count": 0 },
+    { "path": "window.dosai.review.importGemmaFixture", "argument_count": 0 },
+    { "path": "window.dosai.review.getGemmaAssignment", "argument_count": 0 },
+    { "path": "window.dosai.review.issueGemmaAssignment", "argument_count": 0 },
+    { "path": "window.dosai.review.importGemmaAssignment", "argument_count": 1 },
+    { "path": "window.dosai.review.stopGemmaAssignment", "argument_count": 1 },
+    { "path": "window.dosai.review.sendGemmaAssignment", "argument_count": 0 }
+  ]
+}

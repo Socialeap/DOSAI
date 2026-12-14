@@ -6,11 +6,11 @@ export function GemmaAssignmentPanel() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const pending = saved?.status === 'awaiting-result' ? saved : null;
-  const bridge = window.dosai.review;
+  const linked = saved && 'linkId' in saved ? saved : null;
 
   useEffect(() => {
     let current = true;
-    void bridge.getGemmaAssignment().then((assignment) => {
+    void window.dosai.review.getGemmaAssignment().then((assignment) => {
       if (current) setSaved(assignment);
     }).catch(() => {
       if (current) setError('Could not read your saved Gemma assignment.');
@@ -18,7 +18,27 @@ export function GemmaAssignmentPanel() {
       if (current) setBusy(false);
     });
     return () => { current = false; };
-  }, [bridge]);
+  }, []);
+
+  useEffect(() => {
+    if (!linked || linked.status === 'm1-held' || busy) return;
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const latest = await window.dosai.review.getGemmaAssignment();
+        if (!current) return;
+        setError('');
+        setSaved(latest);
+      } catch {
+        if (!current) return;
+        setError('Waiting to read the saved M1 status. Nothing will be resent.');
+        timer = setTimeout(refresh, 1500);
+      }
+    };
+    timer = setTimeout(refresh, 500);
+    return () => { current = false; clearTimeout(timer); };
+  }, [linked, busy]);
 
   async function run(operation: () => Promise<GemmaAssignmentState | null>) {
     setBusy(true);
@@ -27,7 +47,7 @@ export function GemmaAssignmentPanel() {
       setSaved(await operation());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The Gemma assignment action failed.');
-      const latest = await bridge.getGemmaAssignment().catch(() => undefined);
+      const latest = await window.dosai.review.getGemmaAssignment().catch(() => undefined);
       if (latest !== undefined) setSaved(latest);
     } finally {
       setBusy(false);
@@ -37,12 +57,31 @@ export function GemmaAssignmentPanel() {
   return (
     <details className="receipt">
       <summary>Bounded Gemma assignment</summary>
-      {!pending && saved?.status !== 'completed' && (
-        <button type="button" disabled={busy} onClick={() => void run(bridge.issueGemmaAssignment)}>
-          Issue Gemma assignment
-        </button>
+      {(!saved || saved.status === 'stopped') && (
+        <>
+          <p>Gemma on M1 · Test coverage</p>
+          <p className="hint">One synthetic review. Connect the one-use relay first. Approve the run separately on the M1.</p>
+          <button type="button" disabled={busy} onClick={() => void run(() => window.dosai.review.sendGemmaAssignment())}>
+            Send to M1
+          </button>
+          <button type="button" disabled={busy} onClick={() => void run(() => window.dosai.review.issueGemmaAssignment())}>
+            Issue Gemma assignment
+          </button>
+        </>
       )}
-      {saved?.status === 'stopped' && <p>Assignment stopped.</p>}
+      {linked && (
+        <>
+          <p role="status">{linked.status === 'm1-queued' ? 'Waiting for the M1 relay…' :
+            linked.status === 'm1-waiting' ? 'Waiting for the M1 receipt. Check the local approval on the M1.' :
+              'On hold. No matching receipt was saved. Nothing will be resent.'}</p>
+          <p className="mono">SHA-256 {linked.assignment.assignmentSha256}</p>
+          <button type="button" disabled={busy}
+            onClick={() => void run(() => window.dosai.review.stopGemmaAssignment(linked.assignment.assignmentSha256))}>
+            Stop Gemma assignment
+          </button>
+        </>
+      )}
+      {saved?.status === 'stopped' && <p>Intake stopped. Check the M1 for any work still running.</p>}
       {pending && (
         <>
           <label>
@@ -52,11 +91,11 @@ export function GemmaAssignmentPanel() {
           </label>
           <p className="hint">Save as assignment.json in the private M1 pilot folder. A separate M1 approval is required to run it.</p>
           <button type="button" disabled={busy}
-            onClick={() => void run(() => bridge.importGemmaAssignment(pending.assignment.assignmentSha256))}>
+            onClick={() => void run(() => window.dosai.review.importGemmaAssignment(pending.assignment.assignmentSha256))}>
             Import assigned Gemma receipt
           </button>
           <button type="button"
-            onClick={() => void run(() => bridge.stopGemmaAssignment(pending.assignment.assignmentSha256))}>
+            onClick={() => void run(() => window.dosai.review.stopGemmaAssignment(pending.assignment.assignmentSha256))}>
             Stop Gemma assignment
           </button>
         </>

@@ -118,32 +118,48 @@ export function registerReviewIpc(
     }
   });
   handle(REVIEW_IPC.getGemmaAssignment, 0, async () => assignments?.get() ?? null);
-  handle(REVIEW_IPC.issueGemmaAssignment, 0, async (_engine, owner) => {
+  async function issue(owner: BrowserWindow, send: boolean) {
     if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
     if (!owner.isFocused() || !owner.isVisible()) throw new Error('Assignment approval requires the focused DOSAI window.');
     if (gemmaImports.has(owner)) throw new Error('A Gemma dialog is already open.');
-    const revision = assignments.prepareIssue();
-    const proposal = createGemmaAssignment();
+    const revision = await assignments.prepareIssue();
+    const link = send ? assignments.currentLink() : null;
+    const expires = performance.now() + 60_000;
+    const proposal = await createGemmaAssignment();
+    if (owner.isDestroyed() || !owner.isFocused() || gemmaImports.has(owner)) throw new Error('Approval canceled.');
     const operation = Symbol();
     gemmaImports.set(owner, operation);
     try {
       const { response } = await dialog.showMessageBox(owner, {
         type: 'question', title: 'Gemma assignment approval',
-        message: 'Issue one synthetic test-coverage assignment?',
-        detail: `Assignment ${proposal.assignmentId}\nSHA-256 ${proposal.assignmentSha256}\n\nThe M1 requires a separate local approval to run.`,
-        buttons: ['Deny', 'Issue assignment'], defaultId: 0, cancelId: 0, noLink: true,
+        message: link ? 'Send one synthetic coverage assignment to the M1?' : 'Issue one synthetic test-coverage assignment?',
+        detail: `Assignment ${proposal.assignmentId}\nSHA-256 ${proposal.assignmentSha256}\n` +
+          (link ? `One-use relay ${link.id}\nOnly the fixture ID and assignment metadata leave this Mac. Import its matching local receipt automatically.\n` : '') +
+          '\nThe M1 requires a separate local approval to run.',
+        buttons: ['Deny', link ? 'Send to M1' : 'Issue assignment'], defaultId: 0, cancelId: 0, noLink: true,
       });
-      if (owner.isDestroyed() || gemmaImports.get(owner) !== operation) {
+      const isCurrent = () => !owner.isDestroyed() && gemmaImports.get(owner) === operation && performance.now() < expires;
+      if (!isCurrent()) {
         throw new Error('The Gemma assignment approval was canceled.');
       }
-      return response === 1 ? assignments.issue(revision, proposal) : assignments.get();
+      if (response !== 1) return assignments.get();
+      if (!link) return await assignments.issue(revision, proposal, isCurrent);
+      const queued = await assignments.queue(revision, proposal, link.id, isCurrent);
+      const disconnect = () => {
+        void assignments.hold(link.id).catch(() => {}); // Intake also expires independently.
+      };
+      owner.once('closed', disconnect);
+      owner.webContents.once('render-process-gone', disconnect);
+      return queued;
     } finally {
       if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
     }
-  });
+  }
+  handle(REVIEW_IPC.issueGemmaAssignment, 0, (_engine, owner) => issue(owner, false));
+  handle(REVIEW_IPC.sendGemmaAssignment, 0, (_engine, owner) => issue(owner, true));
   handle(REVIEW_IPC.importGemmaAssignment, 1, async (_engine, owner, input) => {
     if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
-    assignments.requirePending(input);
+    await assignments.requirePending(input);
     if (gemmaImports.has(owner)) throw new Error('A Gemma dialog is already open.');
     const operation = Symbol();
     gemmaImports.set(owner, operation);
@@ -151,14 +167,14 @@ export function registerReviewIpc(
     try {
       const path = await selectReportFile(owner, true);
       if (!isCurrent()) throw new Error('The Gemma receipt import was canceled.');
-      return path === null ? assignments.requirePending(input).state : await assignments.import(input, path, isCurrent);
+      return path === null ? (await assignments.requirePending(input)).state : await assignments.import(input, path, isCurrent);
     } finally {
       if (gemmaImports.get(owner) === operation) gemmaImports.delete(owner);
     }
   });
   handle(REVIEW_IPC.stopGemmaAssignment, 1, async (_engine, owner, input) => {
     if (!assignments) throw new Error('The Gemma assignment store is unavailable.');
-    const stopped = assignments.stop(input);
+    const stopped = await assignments.stop(input);
     gemmaImports.delete(owner);
     return stopped;
   });

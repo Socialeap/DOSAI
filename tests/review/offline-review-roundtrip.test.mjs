@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { serveDashboard, serveMailbox } from '../../tools/local-coordination-pilot/gemma-dashboard-relay.mjs';
+import { mailboxArguments } from '../../tools/local-coordination-pilot/pair-gemma-dashboard.mjs';
+import { validateGemmaAssignment as validateWorkerAssignment } from '../../tools/local-coordination-pilot/gemma-assignment-sync.mjs';
+import { requireRelayActive } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -228,6 +234,203 @@ test('a local Gemma receipt stays synthetic, fences late selection, and survives
   assert.deepEqual(readback.reports, []);
 });
 
+async function until(assertion) {
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
+    if (await assertion()) return;
+    await delay(25);
+  }
+  assert.fail('Relay state did not arrive');
+}
+
+async function m1Pair(t, subprocess = false, closed) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'dosai-dashboard-'));
+  const stage = mkdtempSync('/private/tmp/dosai-gemma-pilot.');
+  const assignments = createGemmaAssignmentStore(root);
+  const outbound = new PassThrough();
+  const inbound = new PassThrough();
+  function command(mode, directory) {
+    const relay = fileURLToPath(new URL('../../tools/local-coordination-pilot/gemma-dashboard-relay.mjs', import.meta.url));
+    const child = spawn(process.execPath, [relay, mode, directory], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 10_000 });
+    child.stdin.on('error', () => child.kill());
+    child.done = new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', code => code === 0 ? resolve() : reject(new Error('Relay exit ' + code)));
+    });
+    return child;
+  }
+  function cliPair() {
+    const dashboard = command('--dashboard', root);
+    const mailbox = command('--mailbox', stage);
+    dashboard.stdout.pipe(mailbox.stdin);
+    mailbox.stdout.pipe(dashboard.stdin);
+    return [dashboard.done, mailbox.done];
+  }
+  const pair = Promise.allSettled(subprocess ? cliPair() :
+    [serveDashboard(root, inbound, outbound, closed), serveMailbox(stage, outbound, inbound)]);
+  t.after(async () => {
+    inbound.end();
+    outbound.end();
+    await pair;
+    assignments.close();
+    rmSync(root, { recursive: true });
+    rmSync(stage, { recursive: true });
+  });
+  await until(() => { try { return !!assignments.currentLink(); } catch { return false; } });
+  registerReviewIpc(true, undefined, undefined, assignments);
+  const owner = openWindow();
+  const review = createReviewBridge();
+  const assignmentFile = join(stage, 'relay-assignment.json');
+  async function send() {
+    confirmation.respond = (window, options) => {
+      assert.equal(window, owner);
+      assert.equal(options.defaultId, 0);
+      assert.match(options.detail, /separate local approval/);
+      assert.ok(options.detail.includes(assignments.currentLink().id));
+      return { response: 1 };
+    };
+    const queued = await review.sendGemmaAssignment();
+    assert.equal(queued.status, 'm1-queued');
+    await until(() => existsSync(assignmentFile) && statSync(assignmentFile).size > 0);
+    const proposal = JSON.parse(readFileSync(assignmentFile));
+    assert.deepEqual(proposal, queued.assignment);
+    assert.deepEqual(validateWorkerAssignment(proposal), proposal);
+    assert.equal((await review.getGemmaAssignment()).status, 'm1-waiting');
+    await requireRelayActive(stage, proposal.assignmentSha256);
+    return proposal;
+  }
+  function reply(assignment) {
+    const data = { status: 'COMPLETED', modelLaunchAttempted: true,
+      planSha256: gemmaPlanSha256, assignmentId: assignment.assignmentId,
+      assignmentSha256: assignment.assignmentSha256,
+      outcome: { lane: 'test-coverage', verdict: 'Findings', findings: 1 },
+      workerIO: { stdoutBytes: 56, stderrBytes: 0 } };
+    writeFileSync(join(stage, 'result.json'), JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(stage, 'relay-result-ready'), '', { flag: 'wx', mode: 0o600 });
+  }
+  return { root, stage, assignments, owner, pair, send, reply, review, assignmentFile };
+}
+
+const mac = { skip: process.platform !== 'darwin' || process.arch !== 'arm64' };
+
+test('operator transport admits only the fixed M1 mailbox command and pinned host', () => {
+  const stage = '/private/tmp/dosai-gemma-pilot.Abcd12eF';
+  for (const suffix of [';exit', '\n', '/..', ' ', '$x', '1']) {
+    assert.throws(() => mailboxArguments(stage + suffix));
+  }
+  const args = mailboxArguments(stage);
+  assert.equal(args.at(-2), 'macmini');
+  assert.ok(args.includes('StrictHostKeyChecking=yes') && args.includes('IdentityAgent=none'));
+  assert.match(args.at(-1), /Macmini9,1/);
+  assert.ok(args.at(-1).endsWith('gemma-dashboard-relay.mjs --mailbox ' + stage));
+  assert.doesNotMatch(args.at(-1), /run-local-gemma|--one-native-approved|llama-completion/);
+});
+
+test('a nonzero transport exit fences even a matching result', mac, async t => {
+  const { send, reply, pair, review } = await m1Pair(t, false, async () => false);
+  reply(await send());
+  assert.equal((await pair)[0].status, 'rejected');
+  assert.equal((await review.getGemmaAssignment()).status, 'm1-held');
+});
+
+test('two pinned CLI endpoints exchange a fixture across OS pipes after a heartbeat', mac, async t => {
+  const { stage, pair, send, reply, review } = await m1Pair(t, true);
+  const assignment = await send();
+  const first = statSync(join(stage, 'relay-active')).mtimeMs;
+  await until(() => statSync(join(stage, 'relay-active')).mtimeMs > first);
+  await assert.rejects(requireRelayActive(stage, '0'.repeat(64)));
+  reply(assignment);
+  assert.deepEqual((await pair).map(result => result.status), ['fulfilled', 'fulfilled']);
+  assert.equal((await review.getGemmaAssignment()).status, 'completed');
+  await assert.rejects(requireRelayActive(stage, assignment.assignmentSha256));
+});
+
+test('paired Gemma review needs local consent and restores its exact receipt without a picker', mac, async t => {
+  const { root, assignments, pair, send, reply, review, assignmentFile } = await m1Pair(t);
+  confirmation.respond = () => ({ response: 0 });
+  assert.equal(await review.sendGemmaAssignment(), null);
+  assert.equal(existsSync(assignmentFile), false);
+  await assert.rejects(review.sendGemmaAssignment('other'), /argument count/);
+  const assignment = await send();
+  await assert.rejects(review.sendGemmaAssignment(), /already saved/);
+  await assert.rejects(review.importGemmaAssignment(assignment.assignmentSha256), /awaiting a result/);
+  reply(assignment);
+  const [dashboard, mailbox] = await pair;
+  assert.equal(dashboard.status, 'fulfilled');
+  assert.equal(mailbox.status, 'fulfilled');
+  const saved = await review.getGemmaAssignment();
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.receipt.findings, 1);
+  assert.deepEqual(saved.assignment, assignment);
+  assignments.close();
+  const reopened = createGemmaAssignmentStore(root);
+  t.after(() => reopened.close());
+  assert.deepEqual(await reopened.get(), saved);
+  await assert.rejects(reopened.accept('wrong', Buffer.alloc(0)), /closed/);
+});
+
+test('Stop closes the paired mailbox and fences an otherwise valid late receipt', mac, async t => {
+  const { stage, pair, send, reply, review } = await m1Pair(t);
+  const assignment = await send();
+  const stopped = await review.stopGemmaAssignment(assignment.assignmentSha256);
+  assert.equal(stopped.status, 'stopped');
+  await pair;
+  await assert.rejects(requireRelayActive(stage, assignment.assignmentSha256));
+  reply(assignment);
+  assert.deepEqual(await review.getGemmaAssignment(), stopped);
+});
+
+test('a foreign receipt or renderer loss puts a sent assignment on hold without replay', mac, async t => {
+  for (const loss of ['foreign', 'renderer']) {
+    const { assignments, owner, send, reply, review, pair } = await m1Pair(t);
+    const assignment = await send();
+    if (loss === 'foreign') reply(await createGemmaAssignment());
+    else owner.webContents.emit('render-process-gone');
+    await pair;
+    const held = await review.getGemmaAssignment();
+    assert.equal(held.status, 'm1-held');
+    assert.equal(held.receipt, null);
+    await assert.rejects(assignments.claim(held.linkId));
+    await assert.rejects(review.sendGemmaAssignment());
+    await review.stopGemmaAssignment(assignment.assignmentSha256);
+  }
+});
+
+test('Stop still closes the same assignment when a claim races it', async t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'dosai-race-'));
+  const store = createGemmaAssignmentStore(root);
+  t.after(() => { store.close(); rmSync(root, { recursive: true }); });
+  const { id } = store.offer();
+  const assignment = await createGemmaAssignment();
+  const revision = await store.prepareIssue();
+  await assert.rejects(store.queue(revision, assignment, id, () => false));
+  assert.equal(await store.get(), null);
+  await store.queue(revision, assignment, id, () => true);
+  const [, stop] = await Promise.allSettled([store.claim(id), store.stop(assignment.assignmentSha256)]);
+  assert.equal(stop.status, 'fulfilled');
+  assert.equal((await store.get()).status, 'stopped');
+  await assert.rejects(store.claim(id));
+});
+
+test('approval cannot switch relays and simultaneous claims produce one winner', async t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'dosai-m1-claims-'));
+  const store = createGemmaAssignmentStore(root);
+  t.after(() => { store.close(); rmSync(root, { recursive: true }); });
+  registerReviewIpc(true, undefined, undefined, store);
+  openWindow();
+  const bridge = createReviewBridge();
+  await assert.rejects(bridge.sendGemmaAssignment(), /one-use/);
+  store.offer();
+  confirmation.respond = () => { store.offer(); return { response: 1 }; };
+  await assert.rejects(bridge.sendGemmaAssignment(), /one-use/);
+  assert.equal(await store.get(), null);
+  confirmation.respond = () => ({ response: 1 });
+  const queued = await bridge.sendGemmaAssignment();
+  const results = await Promise.allSettled([store.claim(queued.linkId), store.claim(queued.linkId)]);
+  assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
+  await assert.rejects(store.claim(queued.linkId));
+});
+
 test('an approved Gemma assignment admits only its own one-shot finding and restores it after reopen', async t => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'dosai-offline-gemma-assignment-'));
   const assignments = createGemmaAssignmentStore(root);
@@ -285,7 +488,7 @@ test('an approved Gemma assignment admits only its own one-shot finding and rest
     status: 'COMPLETED', modelLaunchAttempted: true,
     ...await job.run(), workerIO: { stdoutBytes: 56, stderrBytes: 0 },
   };
-  const other = createGemmaAssignment();
+  const other = await createGemmaAssignment();
   const path = join(root, 'receipt.json');
   fileSelection.respond = () => ({ canceled: false, filePaths: [path] });
   for (const wrong of [

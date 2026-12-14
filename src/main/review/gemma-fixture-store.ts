@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { GEMMA_SYNTHETIC_PLAN, type GemmaAssignment } from '../../contracts/gemma-assignment.ts';
 import type { SavedGemmaFixture } from '../../contracts/review-session.ts';
@@ -21,8 +20,12 @@ function byteCount(value: unknown, minimum: number): boolean {
 }
 
 export async function readGemmaReceipt(path: string, assignment?: GemmaAssignment): Promise<SavedGemmaFixture> {
+  return parseGemmaReceipt(await readLocalReviewFile(path, '.json').catch(() => Buffer.alloc(0)), assignment);
+}
+
+export async function parseGemmaReceipt(bytes: Buffer, assignment?: GemmaAssignment): Promise<SavedGemmaFixture> {
   try {
-    const bytes = await readLocalReviewFile(path, '.json');
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 1024) throw new Error(REJECTED);
     const keys = ['status', 'modelLaunchAttempted', 'planSha256', 'outcome', 'workerIO'];
     if (assignment) keys.push('assignmentId', 'assignmentSha256');
     const receipt = record(parseStrictJsonBytes(bytes), keys);
@@ -34,7 +37,8 @@ export async function readGemmaReceipt(path: string, assignment?: GemmaAssignmen
     if (status !== 'COMPLETED' || modelLaunchAttempted !== true || planSha256 !== GEMMA_SYNTHETIC_PLAN ||
         lane !== 'test-coverage' || verdict !== 'Findings' || findings !== 1 ||
         !byteCount(stdoutBytes, 1) || !byteCount(stderrBytes, 0)) throw new Error(REJECTED);
-    return { receiptSha256: createHash('sha256').update(bytes).digest('hex'), findings };
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', Uint8Array.from(bytes));
+    return { receiptSha256: Buffer.from(digest).toString('hex'), findings };
   } catch {
     throw new Error(assignment ? 'Select a completed receipt matching this exact Gemma assignment.' : REJECTED);
   }

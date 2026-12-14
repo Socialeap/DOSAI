@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { managedTurn, maxTurnBytes, readManagedReply } from './managed-turn.mjs';
-import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { validateGemmaAssignment } from './gemma-assignment-sync.mjs';
 import { createCodexAppServerFixtureExchange } from './codex-app-server-stdio.mjs';
 import { gemmaLeadTurn } from './gemma-lead-turn.mjs';
 

@@ -146,7 +146,7 @@ zero model requests, and successful layout, dialog, and containment checks.
 The attempt marker and review receipt were absent afterward. All 12 focused
 tests passed with Node 24.18.0 on both Macs.
 
-## Dashboard-issued synthetic assignment
+## Manual dashboard-issued synthetic assignment
 
 Open **Bounded Gemma assignment** in the dashboard and choose **Issue Gemma
 assignment**. The native dialog shows the assignment ID and SHA-256 and
@@ -172,3 +172,62 @@ The dashboard saves one scoped finding with the assignment and the receipt
 fingerprint. The receipt is unsigned and the task is a synthetic fixture.
 An unbound standalone receipt stays in its separate dashboard panel. The
 assigned finding grants no patch-review authority.
+
+## One-use dashboard connection
+
+This pilot moves one synthetic assignment and its unsigned receipt between
+the two Macs. Only the operator helper opens SSH. Electron cannot start the
+helper, supply a command or target, read keys, or launch inference. The
+operator trusts the local account, the existing pinned SSH host and the
+reviewed files on both machines. A nonce detects mismatched streams. It
+does not attest a model or authenticate a local process running as the user.
+
+1. Verify the same reviewed source on both Macs and the local DOSAI build.
+   Use a private M4 DOSAI profile with no open or completed assignment.
+   Keep any existing completed record intact. A separate standalone
+   fixture result is fine. Verify the dedicated M1 key and known host
+   using the established read-only check. Hold on unknown identity,
+   denied access or changed pins. Never accept a new host key here.
+2. Prepare a fresh, owner-only M1 stage using
+   `mktemp -d /private/tmp/dosai-gemma-pilot.XXXXXXXX`. Use its exact path
+   as `stage` on both Macs. Verify pinned Node as `$stage/node-24.18.0`,
+   the reviewed tree under `$stage/source` and the qualified model and
+   archive above. Run the usual probe before allowing inference. Never
+   reuse an attempt, relay marker or receipt from another directory.
+3. From the reviewed checkout in the M4 console, with `node24` pointing to
+   the verified Node 24.18.0 executable, run the foreground pairing helper.
+   This starts only a passive mailbox on the M1. The mailbox uses an
+   inherited pipe, has no network or fork access and writes only in its stage.
+
+   ```sh
+   "$HOME/.local/bin/codex-heavy" "$node24" tools/local-coordination-pilot/pair-gemma-dashboard.mjs "$stage"
+   ```
+
+4. Within two minutes open **Gemma synthetic review → Bounded Gemma
+   assignment → Send to M1**. Review the ID and fingerprint in the M4
+   dialog. Deny sends nothing. Consent queues that assignment for up to
+   30 seconds. Only the paired helper may claim it once. The dashboard
+   shows the fingerprint while waiting up to five minutes for the receipt.
+5. **Hold here for a separately authorized model run.** Only after delivery
+   and with the reviewer preflight passed, the local M1 console operator
+   can request the native approval below. Compare its SHA-256 to the M4
+   display. Deny on mismatch. SSH cannot approve or run this command.
+
+   ```sh
+   "$HOME/.local/bin/codex-heavy" "$stage/node-24.18.0" \
+     "$stage/source/tools/local-coordination-pilot/run-local-gemma-review.mjs" \
+     --one-native-approved-relay "$stage/llama-b13171-bin-macos-arm64.tar.gz"
+   ```
+
+6. DOSAI saves one exact matching receipt after clean transport closure and
+   displays the finding automatically. Reopen to check its assignment ID.
+   **Stop Gemma assignment** closes intake and ends heartbeats. The M1
+   observes closure or a stale heartbeat (five seconds) and requests local
+   cancellation. Verify process exit on the M1 separately. Use Control-C
+   there if necessary. A hold, loss of contact or uncertain exit never
+   authorizes retry. Stop any pending intake before a new stage and approval.
+
+Offline regression coverage uses disposable profiles, simulated consent and
+synthetic receipts. Run `tests/review/offline-review-roundtrip.test.mjs`
+under the workload gate on Apple silicon with pinned Node and `--test`.
+Passing those tests does not qualify SSH, native consent or inference.

@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { validateGemmaAssignment } from './gemma-assignment-sync.mjs';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { readLocalReviewFile } from '../../src/main/review/report-intake.ts';
 import {
@@ -114,10 +114,33 @@ export async function requireGemmaStage(stage) {
   }
 }
 
+export async function requireRelayActive(stage, digest) {
+  const path = join(stage, 'relay-active');
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    const age = Date.now() - info.mtimeMs;
+    const bytes = Buffer.alloc(65);
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || info.size !== 64 ||
+        (info.mode & 0o077) || age < -100 || age >= 5000 ||
+        (await file.read(bytes, 0, 65, 0)).bytesRead !== 64 ||
+        bytes.subarray(0, 64).toString('latin1') !== digest) throw new Error('The M1 relay is inactive.');
+    try {
+      await lstat(join(stage, 'relay-ended'));
+      throw new Error('The M1 relay has stopped.');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  } finally {
+    await file.close();
+  }
+}
+
 async function run() {
   const [mode, archive, ...extra] = process.argv.slice(2);
+  const linked = mode === '--one-native-approved-relay';
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
-      !['--probe-only', '--one-native-approved-review', '--one-native-approved-assignment'].includes(mode) ||
+      !['--probe-only', '--one-native-approved-review', '--one-native-approved-assignment', '--one-native-approved-relay'].includes(mode) ||
       extra.length !== 0 ||
       !archive || !isAbsolute(archive) || basename(archive) !== asset) {
     throw new Error('Use pinned Node on the M1 with an explicit mode and the pinned runner archive.');
@@ -135,13 +158,16 @@ async function run() {
     }
     await memoryReady('before preflight');
   }
-  const assignment = mode === '--one-native-approved-assignment'
-    ? validateGemmaAssignment(parseStrictJsonBytes(await readLocalReviewFile(join(stage, 'assignment.json'), '.json')))
+  const assignment = linked || mode === '--one-native-approved-assignment'
+    ? validateGemmaAssignment(parseStrictJsonBytes(await readLocalReviewFile(
+      join(stage, linked ? 'relay-assignment.json' : 'assignment.json'), '.json')))
     : undefined;
   if (assignment && assignment.planSha256 !== gemmaPlanSha256) {
     throw new Error('The Gemma assignment uses a different execution plan.');
   }
   const approvalSha256 = assignment?.assignmentSha256 ?? gemmaPlanSha256;
+  const checkLink = () => linked ? requireRelayActive(stage, approvalSha256) : Promise.resolve();
+  await checkLink();
 
   const home = await realpath(homedir());
   const sourceModel = join(stage, plan.model);
@@ -172,6 +198,7 @@ async function run() {
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  const monitor = linked ? setInterval(() => { void checkLink().catch(stop); }, 250) : undefined;
   try {
     await mkdir(empty, { mode: 0o700 });
     await mkdir(temp, { mode: 0o700 });
@@ -235,6 +262,7 @@ async function run() {
     }
 
     await memoryReady('before native approval');
+    await checkLink();
     cancelled.signal.throwIfAborted();
     try {
       await writeFile(join(stage, 'attempt-used'), approvalSha256 + '\n', { flag: 'wx', mode: 0o600 });
@@ -254,6 +282,8 @@ async function run() {
         externalCostCents: 0,
       }),
       async confirm(_plan, planSha256, signal) {
+        await checkLink();
+        signal.throwIfAborted();
         const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
           ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
         });
@@ -266,6 +296,7 @@ async function run() {
         }
         await writeFile(prompt, request.prompt, { mode: 0o600, flag: 'wx' });
         await memoryReady('before model launch');
+        await checkLink();
         request.signal.throwIfAborted();
         modelLaunchAttempted = true;
         let reply;
@@ -297,11 +328,18 @@ async function run() {
         ...(assignment && { assignmentId: assignment.assignmentId, assignmentSha256: assignment.assignmentSha256 }),
       };
       await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
+      if (linked) await writeFile(join(stage, 'relay-result-ready'), '', { flag: 'wx', mode: 0o600 });
       throw error;
     }
     await writeFile(receipt, JSON.stringify(result) + '\n', { flag: 'wx', mode: 0o600 });
+    if (linked) {
+      await checkLink();
+      cancelled.signal.throwIfAborted();
+      await writeFile(join(stage, 'relay-result-ready'), '', { flag: 'wx', mode: 0o600 });
+    }
     console.log(JSON.stringify(result));
   } finally {
+    clearInterval(monitor);
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
     await rm(root, { recursive: true, force: true });
