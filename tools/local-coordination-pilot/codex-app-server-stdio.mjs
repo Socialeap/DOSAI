@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { managedTurn, maxTurnBytes } from './managed-turn.mjs';
+import { gemmaLeadTurn } from './gemma-lead-turn.mjs';
 
 const provider = 'openai_chatgpt_plan';
 const maxFrameBytes = 32 * 1024;
@@ -24,7 +25,7 @@ function validId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
-function assertFixtureRequest(request, appServer) {
+function assertFixtureRequest(request, appServer, assignment) {
   const schema = request?.params?.outputSchema;
   const field = schema?.required?.[0];
   if (request?.mode !== 'offline-fixture' || request.method !== 'turn/start' ||
@@ -32,8 +33,9 @@ function assertFixtureRequest(request, appServer) {
       !['assignment', 'received'].includes(field)) {
     throw new Error('Codex stdio fixture request rejected.');
   }
-  const turn = field === 'assignment' ? managedTurn('assign', undefined, 'carbon') :
-    managedTurn('acknowledge', schema?.properties?.received?.enum?.[0], 'carbon');
+  const step = field === 'assignment' ? 'assign' : 'acknowledge';
+  const id = schema?.properties?.received?.enum?.[0];
+  const turn = assignment === undefined ? managedTurn(step, id, 'carbon') : gemmaLeadTurn(assignment, step, id);
   if (!isDeepStrictEqual(request.params, {
     model: appServer.model, serviceTierForTurn: 'default',
     input: [{ type: 'text', text: turn.prompt }], outputSchema: turn.schema,
@@ -164,16 +166,22 @@ async function runTurn(frames, write, request, appServer) {
 
 // Each fixture supplies a fresh pair of owned streams. The adapter sends no
 // credentials and owns no process, provider connection, or retry path.
-export function createCodexAppServerFixtureExchange(openChannel) {
+export function createCodexAppServerFixtureExchange(openChannel, assignment) {
   if (typeof openChannel !== 'function') throw new Error('Codex fixture channel is required.');
-  return async (request, { signal, appServer }) => {
-    assertFixtureRequest(request, appServer);
+  return async (request, { signal, appServer, checkBeforeTurn }) => {
+    assertFixtureRequest(request, appServer, assignment);
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(maxSessionMs)]);
     bounded.throwIfAborted();
     const { input, output } = openChannel();
     const frames = readFrames(input);
     const write = message => new Promise((resolve, reject) => {
       bounded.throwIfAborted();
+      // Initialization is asynchronous. The approval or spend evidence
+      // can become stale before the first scoped byte leaves the supervisor.
+      if (assignment !== undefined && message.method === 'turn/start') {
+        checkBeforeTurn();
+        bounded.throwIfAborted();
+      }
       output.write(`${JSON.stringify(message)}\n`, error => error ? reject(error) : resolve());
     });
 

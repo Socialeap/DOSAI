@@ -101,6 +101,47 @@ with Node 24.18.0.
 "$HOME/.local/bin/codex-heavy" node --test --test-concurrency=1 tests/coordination/included-codex-launcher.test.mjs tests/coordination/codex-app-server-stdio.test.mjs
 ```
 
+### Codex lead and local Gemma reviewer
+
+**On request, offline only.** `codex-gemma-fixture.mjs` connects two
+in-memory App Server turns to one bounded Gemma coverage review. A DOSAI
+supervisor explicitly requests the acknowledgment when the finding is
+saved. Opening a project starts nothing. This tests neither an idle desktop
+chat receiving a notification nor an installed app controlling another Mac.
+There is no live entrypoint, model process, network transport or Dock change.
+
+Run with Node 24.18.0 on the Mac from the repository root. The tests use
+temporary private SQLite journals, simulated approvals and fake clients.
+
+```sh
+"$HOME/.local/bin/codex-heavy" /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+  node --test --test-concurrency=1 tests/coordination/codex-app-server-stdio.test.mjs \
+  tests/coordination/included-codex-launcher.test.mjs tests/coordination/gemma-review-preflight.test.mjs
+```
+
+1. Check the pinned lead identity, included-only observation, remaining
+   allowance and zero-cost local worker. The first approval binds two
+   lead turns, one reviewer turn, the assignment and the only permitted
+   acknowledgment. The lead sees the fixture name and assignment digest.
+2. Require a separate approval for Gemma's exact assignment. Send only the
+   fixed synthetic example. Check the returned assignment ID, digest and
+   bounded finding against the pinned plan. Save the finding before release
+   to the lead. The host supplies the assignment envelope. This check
+   establishes correlation, with no claim of remote authentication.
+3. Recheck the approved evidence before each lead turn, including after
+   thread setup. The lead receives the fixed finding description and scoped
+   digests. Only an exact result acknowledgment closes the handoff. It
+   grants no permission to fix code or start another task.
+4. Check that reopening shows the same assignment, finding and state.
+   A pending or ambiguous exchange stays on hold without automatic retry.
+   Stop closes owned lead streams, signals cancellation and fences late
+   replies. It cannot confirm that a separate worker has exited.
+
+The signed-out startup check below is independent of these simulated turns.
+Live use remains blocked pending account-specific identity and included-only
+spend proof, a qualified worker channel, verified cancellation and fresh
+local consent. The existing native-builder and release gates still apply.
+
 ### Pinned App Server startup proof
 
 The local startup probe copies the pinned Apple Silicon App Server and Node

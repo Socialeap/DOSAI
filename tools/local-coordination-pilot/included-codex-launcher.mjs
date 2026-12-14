@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { managedTurn, maxTurnBytes, readManagedReply } from './managed-turn.mjs';
+import { validateGemmaAssignment } from '../../src/main/review/gemma-assignment.ts';
+import { createCodexAppServerFixtureExchange } from './codex-app-server-stdio.mjs';
+import { gemmaLeadTurn } from './gemma-lead-turn.mjs';
 
 const pin = Object.freeze({
   version: '0.172.0',
@@ -76,6 +79,15 @@ function readPreflight(bytes) {
 // The port models the trusted supervisor's terminal projection of an App Server
 // turn. It never receives credentials, raw environment, or a process handle.
 export function createIncludedCodexFixture({ observe, exchange }) {
+  return createLead(observe, exchange);
+}
+
+export function createGemmaLeadFixture({ observe, openChannel }, assignment) {
+  const bound = Object.freeze(validateGemmaAssignment(assignment));
+  return createLead(observe, createCodexAppServerFixtureExchange(openChannel, bound), bound);
+}
+
+function createLead(observe, exchange, assignment) {
   if (typeof observe !== 'function' || typeof exchange !== 'function') {
     throw new Error('Codex launcher requires offline fixture ports.');
   }
@@ -89,7 +101,7 @@ export function createIncludedCodexFixture({ observe, exchange }) {
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(maxReplyMs)]);
       bounded.throwIfAborted();
       if (step !== 'assign' && step !== 'acknowledge') throw new Error('Codex fixture turn rejected.');
-      const turn = managedTurn(step, finding, 'carbon');
+      const turn = assignment ? gemmaLeadTurn(assignment, step, finding) : managedTurn(step, finding, 'carbon');
 
       const request = Object.freeze({
         mode: 'offline-fixture',
@@ -110,7 +122,10 @@ export function createIncludedCodexFixture({ observe, exchange }) {
           bounded.throwIfAborted();
           revalidate(approved);
           bounded.throwIfAborted();
-          return exchange(request, { signal: bounded, appServer });
+          return exchange(request, {
+            signal: bounded, appServer,
+            ...(assignment && { checkBeforeTurn: () => revalidate(approved) }),
+          });
         });
         const bytes = await Promise.race([pending, stopped]);
         bounded.throwIfAborted();
