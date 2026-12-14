@@ -6,7 +6,10 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { createBoundedGemmaReview, gemmaFailureSummary, gemmaPlanSha256, gemmaReviewPlan, requireGemmaMemory } from './gemma-review-preflight.mjs';
+import {
+  createBoundedGemmaReview, gemmaFailureSummary, gemmaLayoutFailure, gemmaPlanSha256,
+  gemmaReplySchema, gemmaReviewPlan, requireGemmaMemory,
+} from './gemma-review-preflight.mjs';
 
 const exec = promisify(execFile);
 const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
@@ -124,6 +127,7 @@ async function run() {
   const model = join(root, 'review-model.gguf');
   const vettedArchive = join(root, asset);
   const runner = join(root, 'llama-b13171', 'llama-completion');
+  const layoutChecker = join(dirname(runner), 'llama-fit-params');
   const approval = join(root, 'approval');
   const profile = join(root, 'review.sb');
   const prompt = join(root, 'fixture.txt');
@@ -158,17 +162,34 @@ async function run() {
     }
     await exec('/usr/bin/tar', ['-xzf', vettedArchive, '-C', root, 'llama-b13171'], { env, cwd: root, timeout: 20_000 });
     if ((await fingerprint(runner)).digest !== plan.runnerSha256) throw new Error('Unexpected standalone runner.');
+    if ((await fingerprint(layoutChecker)).digest !== plan.layoutCheckerSha256) {
+      throw new Error('Unexpected Gemma layout checker.');
+    }
     await writeFile(profile, [
       '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny process-fork)',
       '(deny file-read* (subpath ' + JSON.stringify(home) + '))',
     ].join('\n'), { mode: 0o600, flag: 'wx' });
     await exec(sandbox, ['-f', profile, '/usr/bin/python3', '-I', '-c', canaries, model, manifest], options);
+    // The pinned fit utility uses no_alloc and LLAMA_LOAD_MODE_NONE. It estimates
+    // layout and memory without loading tensor data or running a model request.
+    await exec(sandbox, [
+      '-f', profile, layoutChecker, '-m', model, '--ctx-size', String(plan.contextTokens),
+      '--gpu-layers', '0', '--log-colors', 'off', '--log-verbosity', '1',
+    ], {
+      ...options, encoding: 'buffer', timeout: plan.layoutCheckTimeoutMs,
+      killSignal: 'SIGKILL', signal: cancelled.signal,
+    }).catch(error => {
+      cancelled.signal.throwIfAborted();
+      throw gemmaLayoutFailure(error);
+    });
     await exec(sandbox, ['-p', noNetwork, '/usr/bin/swiftc', '-swift-version', '6', swift, '-o', approval], {
       ...options, timeout: 30_000,
     });
     await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', gemmaPlanSha256], options);
     // Parsing device options can enumerate backends even when --version exits before model load.
-    const version = await exec(sandbox, ['-f', profile, runner, ...plan.arguments, '--version'], {
+    const version = await exec(sandbox, [
+      '-f', profile, runner, ...plan.arguments, '--json-schema', gemmaReplySchema, '--version',
+    ], {
       ...options, timeout: 20_000,
     }).catch(() => { throw new Error('The Gemma runner version probe did not finish successfully.'); });
     if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
@@ -177,7 +198,7 @@ async function run() {
     if (mode === '--probe-only') {
       console.log(JSON.stringify({
         status: 'GEMMA_PROBE_ONLY', planSha256: gemmaPlanSha256, modelRequests: 0,
-        nativeDialogValidated: true, containmentCanariesPassed: true,
+        nativeDialogValidated: true, containmentCanariesPassed: true, modelLayoutValidated: true,
       }));
       return;
     }

@@ -63,7 +63,7 @@ A denial, timeout, failed containment check, or wrong reply ends it.
 There is no retry or provider fallback.
 
 Start with `--probe-only` and the published archive. This mode checks the model
-and launcher and validates the native dialog binary without displaying it.
+layout and launcher and validates the native dialog binary without displaying it.
 Use `--one-native-approved-review` for the one-shot trial only after the
 probe and review gates pass. The launcher applies the sandbox to individual
 children because macOS rejected a nested sandbox. The trial prints a redacted coverage outcome.
@@ -91,3 +91,34 @@ counts and allowlisted exit metadata. They omit raw output and diagnostics.
 The corrected plan requires a new one-use stage and fresh native approval.
 [Completion output](https://github.com/ggml-org/llama.cpp/blob/b13171/tools/completion/completion.cpp#L637-L659)
 and [logger behavior](https://github.com/ggml-org/llama.cpp/blob/b13171/common/log.cpp#L223-L231)
+
+## Tensor layout hold
+
+The later approved attempt, stage `HQ6BGBXr`, exited 1 with zero reply bytes
+and 691 stderr bytes. Its original diagnostic text is unavailable. The local
+GGUF inventory contained 720 text tensors and 1,411 audio and vision
+tensors. On the M1, the pinned standalone loader returned exit 1 on a sparse
+fixture with that metadata and tensor inventory. It reported an expected
+count of 2,131 and a loaded count of 720. A second sparse fixture with
+the text inventory passed the layout check. Both fixtures contained zero
+source weight bytes. This establishes incompatibility with the measured
+combined artifact. Review quality and live execution remain unverified.
+[Pinned tensor count check](https://github.com/ggml-org/llama.cpp/blob/b13171/src/llama-model-loader.cpp#L1454-L1463)
+
+Plan v2 pins `llama-fit-params` from the same verified archive. The preflight
+runs it in the worker sandbox before opening approval or consuming the
+one-use marker. The pinned code uses `no_alloc` and `LLAMA_LOAD_MODE_NONE`.
+A failed check stops both modes with a redacted message. The completion
+version probe also parses the exact reply schema. The revised M1
+`--probe-only` rejected the installed artifact with the tensor layout
+diagnostic and left the prior receipt and attempt marker intact.
+[Pinned fit checker](https://github.com/ggml-org/llama.cpp/blob/b13171/common/fit.cpp#L51-L69)
+
+The next candidate is ggml-org’s standalone `gemma-4-E4B-it-Q4_0.gguf`.
+The publisher lists a 4.59 GB file with SHA-256
+`a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2`.
+The project lists the audio and vision projector as a separate artifact.
+Before staging a fresh locally approved review, measure the candidate's
+full hash, verify its text layout, and pass the pinned M1 preflight with
+the exact reply schema. The candidate has not been downloaded or qualified.
+[Published model file](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/blob/main/gemma-4-E4B-it-Q4_0.gguf)

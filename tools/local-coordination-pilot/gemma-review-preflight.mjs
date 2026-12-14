@@ -25,7 +25,7 @@ export const gemmaReplySchema = JSON.stringify({
 });
 
 export const gemmaReviewPlan = Object.freeze({
-  version: 1,
+  version: 2,
   mode: 'LOCAL_GEMMA_SYNTHETIC_COVERAGE',
   fixtureId: 'first-or-zero-coverage-v1',
   fixturePromptSha256: digest(gemmaFixturePrompt),
@@ -38,6 +38,8 @@ export const gemmaReviewPlan = Object.freeze({
   runnerRelease: 'b13171',
   archiveSha256: '2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b',
   runnerSha256: '3c190feb33577352ec6035943d9b2efab868ae3369b0fc73796ea8593bce763c',
+  layoutCheckerSha256: 'f3965b06054972a4cd4c8d4272f71e082631ffad2ad5048eb3dfb2e16089b3f0',
+  layoutCheckTimeoutMs: 30_000,
   lane: 'test-coverage',
   arguments: Object.freeze([
     '--no-conversation', '--no-warmup', '--no-display-prompt', '--no-context-shift',
@@ -59,6 +61,15 @@ export const gemmaReviewPlan = Object.freeze({
 });
 
 export const gemmaPlanSha256 = digest(JSON.stringify(gemmaReviewPlan));
+
+export function gemmaLayoutFailure(error) {
+  const stderr = error?.stderr;
+  if (error?.code === 1 && Buffer.isBuffer(stderr) && stderr.length <= 4096 &&
+      /^\d+\.\d+\.\d+\.\d+ E llama_model_load: error loading model: done_getting_tensors: wrong number of tensors; expected \d+, got \d+$/m.test(stderr.toString('utf8'))) {
+    return new Error('The pinned Gemma runner rejected the tensor layout. A verified text-only GGUF is required.');
+  }
+  return new Error('The pinned Gemma model layout and memory estimate did not pass preflight.');
+}
 
 export function requireGemmaMemory(pressure, kernelLevel, phase) {
   const percent = pressure.match(/System-wide memory free percentage: (\d+)%/)?.[1];

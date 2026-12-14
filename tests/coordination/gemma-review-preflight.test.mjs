@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import {
-  createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaPlanSha256, gemmaReplySchema,
+  createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaLayoutFailure, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 
@@ -120,6 +120,26 @@ test('completion logging preserves the response channel and uses basic subproces
   assert.equal(args[args.indexOf('--log-verbosity') + 1], '1');
   assert.equal(args[args.indexOf('--log-colors') + 1], 'off');
   assert.ok(!args.includes('--log-disable'));
+});
+
+test('layout rejection reports the pinned loader marker without leaking subprocess data', () => {
+  const marker = '0.08.872.886 E llama_model_load: error loading model: done_getting_tensors: ' +
+    'wrong number of tensors; expected 2131, got 720';
+  const stderr = Buffer.from(marker + '\n/private/fixture-path\n');
+  const incompatible = gemmaLayoutFailure({ code: 1, stderr, cmd: 'private command' });
+  assert.equal(incompatible.message,
+    'The pinned Gemma runner rejected the tensor layout. A verified text-only GGUF is required.');
+  assert.equal(incompatible.cause, undefined);
+  assert.deepEqual(Object.keys(incompatible), []);
+  for (const failure of [
+    { code: 2, stderr },
+    { code: 1, stderr: Buffer.from('unrecognized error at /private/fixture-path') },
+    { code: 1, stderr: Buffer.from('unexpected prefix ' + marker) },
+    { code: 1, stderr: Buffer.concat([stderr, Buffer.alloc(4096)]) },
+  ]) {
+    assert.equal(gemmaLayoutFailure(failure).message,
+      'The pinned Gemma model layout and memory estimate did not pass preflight.');
+  }
 });
 
 test('a one-shot receipt distinguishes worker exit from reply rejection without retaining raw output', () => {
