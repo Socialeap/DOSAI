@@ -1,6 +1,6 @@
 # One local Gemma coverage review on the M1
 
-## Read-only qualification on December 13, 2026
+## Historical qualification of the combined Ollama artifact
 
 The M1 has 16 GiB of RAM and an existing Gemma 4 GGUF in Ollama’s model store.
 The installed model is Q4_K_M and the model file is 9,608,338,848 bytes. Its
@@ -114,11 +114,34 @@ version probe also parses the exact reply schema. The revised M1
 diagnostic and left the prior receipt and attempt marker intact.
 [Pinned fit checker](https://github.com/ggml-org/llama.cpp/blob/b13171/common/fit.cpp#L51-L69)
 
-The next candidate is ggml-org’s standalone `gemma-4-E4B-it-Q4_0.gguf`.
-The publisher lists a 4.59 GB file with SHA-256
+## Standalone text-only model
+
+Plan v3 pins ggml-org’s standalone `gemma-4-E4B-it-Q4_0.gguf` at
+revision `8903cb408c7df39cde2ed15fac397e6d7be92951`. Its measured size and
+SHA-256 match the publisher’s `4,590,807,392` bytes and
 `a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2`.
-The project lists the audio and vision projector as a separate artifact.
-Before staging a fresh locally approved review, measure the candidate's
-full hash, verify its text layout, and pass the pinned M1 preflight with
-the exact reply schema. The candidate has not been downloaded or qualified.
-[Published model file](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/blob/main/gemma-4-E4B-it-Q4_0.gguf)
+The audio and vision projector is a separate artifact with no role in this
+text review. [Published model file](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/blob/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf)
+
+Stage the exact GGUF alongside the pinned runner archive in the private
+`/private/tmp/dosai-gemma-pilot.*` directory. The launcher takes the model
+only from that directory, hashes its private copy-on-write snapshot, and
+denies worker access to the original stage and the macOS home directory.
+The worker still runs with network, filesystem write, and fork denials.
+Allow space for the GGUF and scratch artifacts. Docker and Ollama are outside
+this standalone launcher’s dependencies.
+
+The M1 preflight uses `--probe-only` under the shared workload gate. It
+checks the layout and estimates fit without loading tensor data through the
+runner. It also validates the native dialog entry point and parses the exact
+reply schema. A later inference attempt requires the reviewed source, a
+fresh unused stage, the memory gate, and one explicit approval from the
+M1 console. Reviewer quality and result intake require separate evidence.
+
+The M1 passed this preflight on December 13, 2026. The shared workload gate
+reported 72% and kernel level 1. The preflight reported
+`GEMMA_PROBE_ONLY` with plan SHA-256
+`e44c88dd4b423f064a719f2352b15c9d1d363d61d2e92ff99ae05a4450c92f0e`,
+zero model requests, and successful layout, dialog, and containment checks.
+The attempt marker and review receipt were absent afterward. All 12 focused
+tests passed with Node 24.18.0 on both Macs.

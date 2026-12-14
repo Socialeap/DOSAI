@@ -1,15 +1,44 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { chmod, mkdtemp, rm, symlink } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaLayoutFailure, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
-import { stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
+import { requireGemmaStage, stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 
 const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
 const sha = value => createHash('sha256').update(value).digest('hex');
+
+test('the standalone text-only model identity is bound into the approval digest', () => {
+  assert.equal(gemmaReviewPlan.version, 3);
+  assert.equal(gemmaReviewPlan.model, 'gemma-4-E4B-it-Q4_0.gguf');
+  assert.equal(gemmaReviewPlan.modelRevision, '8903cb408c7df39cde2ed15fac397e6d7be92951');
+  assert.equal(gemmaReviewPlan.modelSha256, 'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2');
+  assert.equal(gemmaReviewPlan.modelBytes, 4_590_807_392);
+  assert.notEqual(gemmaPlanSha256, sha(JSON.stringify({
+    ...gemmaReviewPlan, modelSha256: '4c27e0f5b5adf02ac956c7322bd2ee7636fe3f45a8512c9aba5385242cb6e09a',
+  })));
+});
+
+test('the launcher requires a private direct pilot directory for either mode', {
+  skip: process.platform !== 'darwin',
+}, async () => {
+  const stage = await mkdtemp('/private/tmp/dosai-gemma-pilot.');
+  const alias = stage + 'Alias';
+  try {
+    await requireGemmaStage(stage);
+    await symlink(stage, alias);
+    await assert.rejects(requireGemmaStage(alias), /private M1 pilot directory/);
+    await chmod(stage, 0o755);
+    await assert.rejects(requireGemmaStage(stage), /private M1 pilot directory/);
+  } finally {
+    await rm(alias, { force: true });
+    await rm(stage, { recursive: true });
+  }
+});
 
 test('one exact fresh approval produces one bounded coverage result in the intake outcome shape', async () => {
   let requests = 0;

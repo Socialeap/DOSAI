@@ -25,16 +25,16 @@ export const gemmaReplySchema = JSON.stringify({
 });
 
 export const gemmaReviewPlan = Object.freeze({
-  version: 2,
+  version: 3,
   mode: 'LOCAL_GEMMA_SYNTHETIC_COVERAGE',
   fixtureId: 'first-or-zero-coverage-v1',
   fixturePromptSha256: digest(gemmaFixturePrompt),
   replySchemaSha256: digest(gemmaReplySchema),
   worker: 'M1_MACOS_ARM64_NO_NETWORK',
-  model: 'gemma4:latest',
-  manifestSha256: 'c6eb396dbd5992bbe3f5cdb947e8bbc0ee413d7c17e2beaae69f5d569cf982eb',
-  modelSha256: '4c27e0f5b5adf02ac956c7322bd2ee7636fe3f45a8512c9aba5385242cb6e09a',
-  modelBytes: 9_608_338_848,
+  model: 'gemma-4-E4B-it-Q4_0.gguf',
+  modelRevision: '8903cb408c7df39cde2ed15fac397e6d7be92951',
+  modelSha256: 'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2',
+  modelBytes: 4_590_807_392,
   runnerRelease: 'b13171',
   archiveSha256: '2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b',
   runnerSha256: '3c190feb33577352ec6035943d9b2efab868ae3369b0fc73796ea8593bce763c',
