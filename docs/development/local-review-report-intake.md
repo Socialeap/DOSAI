@@ -44,3 +44,24 @@ review. It generates a private report file with fixed synthetic outcomes. The
 test rejects swapped handoff IDs, then imports the correct file. It checks both
 exact outcomes after Stop and reopening the local store with the report files
 removed. The fixture generator is outside the shipping app.
+
+## Import a completed Gemma synthetic review
+
+In **Gemma synthetic review**, choose **Import Gemma receipt** and select the
+standalone pilot's `result.json` using the local file picker. The dashboard
+accepts the completed first-or-zero plan from the v3 pilot and shows the
+missing empty-input test as one coverage finding. It labels the source as
+an unsigned synthetic receipt. The result has its own local journal and
+provides no candidate, assignment, or approval for the two-agent patch
+review.
+
+The app saves the finding count and receipt fingerprint. Importing the same
+receipt again leaves the saved entry intact. Stop cancels a pending receipt
+selection and preserves the result if it was already saved. Quit and reopen
+the app to view the saved result even if the selected file has been removed.
+
+Offline QA on the built Electron dashboard used an isolated profile,
+the production application protocol, and simulated local dialogs. It
+imported the completed M1 receipt, stopped the sample handoff, removed
+the QA input copy, and verified the finding and Stopped after a process
+relaunch. The patch review had zero reports. QA issued zero model requests.

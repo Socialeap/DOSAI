@@ -9,6 +9,7 @@ import {
 import type { RuntimeSnapshot } from '../contracts/runtime';
 import { createReviewSummary } from './review-summary';
 import { TaggedHandoffPanel } from './TaggedHandoffPanel';
+import { GemmaFixturePanel } from './GemmaFixturePanel';
 
 const STATUS: Record<ReviewStatus | SavedReviewResult['status'], string> = {
   'awaiting-approval': 'Awaiting local approval',
@@ -276,6 +277,7 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
           </section>
         </div>
 
+        <GemmaFixturePanel />
         {reviewSummary && (
           <details className="panel receipt">
             <summary>Shareable review summary</summary>

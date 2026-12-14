@@ -12,6 +12,8 @@ export const REVIEW_IPC = Object.freeze({
   requestApproval: 'dosai:review:request-approval',
   recordReport: 'dosai:review:record-report',
   importReports: 'dosai:review:import-reports',
+  getGemmaFixture: 'dosai:review:get-gemma-fixture',
+  importGemmaFixture: 'dosai:review:import-gemma-fixture',
   stop: 'dosai:review:stop',
 } as const);
 

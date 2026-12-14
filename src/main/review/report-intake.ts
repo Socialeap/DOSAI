@@ -27,9 +27,9 @@ function decodeReports(bytes: Buffer) {
   return { patchSha256, reports };
 }
 
-export async function readReviewReports(path: string) {
+export async function readLocalReviewFile(path: string, extension: '.dosai-review' | '.json') {
   try {
-    if (!isAbsolute(path) || !path.endsWith('.dosai-review')) throw new Error(REJECTED);
+    if (!isAbsolute(path) || !path.endsWith(extension)) throw new Error(REJECTED);
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = await file.stat({ bigint: true });
@@ -41,11 +41,15 @@ export async function readReviewReports(path: string) {
       const after = await file.stat({ bigint: true });
       if (bytesRead !== bytes.length || after.size !== before.size || after.nlink !== before.nlink ||
           after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw new Error(REJECTED);
-      return decodeReports(bytes);
+      return bytes;
     } finally {
       await file.close();
     }
   } catch {
     throw new Error(REJECTED);
   }
+}
+
+export async function readReviewReports(path: string) {
+  return decodeReports(await readLocalReviewFile(path, '.dosai-review'));
 }

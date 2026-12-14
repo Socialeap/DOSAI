@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { registerApplicationIpc } from './ipc/register-application-ipc';
 import { registerReviewIpc } from './ipc/register-review-ipc';
 import { registerTaggedHandoffIpc } from './ipc/register-tagged-handoff-ipc';
+import { createGemmaFixtureStore } from './review/gemma-fixture-store';
 import { createReviewResultStore } from './review/result-store';
 import { installApplicationProtocol, registerApplicationScheme } from './security/application-protocol';
 import { configureDefaultSession } from './security/session-policy';
@@ -21,8 +22,12 @@ void app.whenReady().then(async () => {
   registerApplicationIpc(app.isPackaged);
   const userData = app.getPath('userData');
   const reviewResults = createReviewResultStore(userData);
-  registerReviewIpc(app.isPackaged, reviewResults);
-  app.once('will-quit', () => reviewResults.close());
+  const gemmaFixture = createGemmaFixtureStore(userData);
+  registerReviewIpc(app.isPackaged, reviewResults, gemmaFixture);
+  app.once('will-quit', () => {
+    reviewResults.close();
+    gemmaFixture.close();
+  });
   registerTaggedHandoffIpc(app.isPackaged, userData);
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
