@@ -13,6 +13,9 @@ export interface HelloReviewView {
 
 export interface M1HelloView {
   readonly status: 'idle' | 'queued' | 'waiting' | 'held' | 'stopped' | 'complete';
+  readonly pairing?: 'armed' | 'connecting' | 'paired' | 'expired' | 'unreachable' | 'unavailable' | 'memory' | 'stopped';
+  readonly pairExpires?: number;
+  readonly progress?: 'transferring' | 'delivered' | 'requested' | 'approved' | 'denied' | 'failed' | 'approved-held';
   readonly assignmentId?: string;
   readonly digest?: string;
   readonly reportSha256?: string;
@@ -23,6 +26,7 @@ export interface M1HelloView {
 
 export interface HelloReviewBridge {
   getM1(): Promise<M1HelloView>;
+  pairM1(): Promise<M1HelloView>;
   sendM1(): Promise<M1HelloView>;
   stopM1(): Promise<M1HelloView>;
   getSnapshot(): Promise<HelloReviewView>;

@@ -35,6 +35,7 @@ export const HELLO_REVIEW_IPC = Object.freeze({
   start: 'dosai:hello-review:start',
   stop: 'dosai:hello-review:stop',
   getM1: 'dosai:hello-review:get-m1',
+  pairM1: 'dosai:hello-review:pair-m1',
   sendM1: 'dosai:hello-review:send-m1',
   stopM1: 'dosai:hello-review:stop-m1',
 } as const);

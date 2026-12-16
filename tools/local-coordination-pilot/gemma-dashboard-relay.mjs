@@ -55,8 +55,22 @@ export function channel(input, output) {
         await delay(100);
       }
     },
-    async line() {
-      await this.until(() => bytes.includes(10), 125);
+    takeProgress() {
+      if (bytes[0] !== 64) return;
+      const end = bytes.indexOf(10);
+      if (end < 0) { check(bytes.length < 96 && !ended); return; }
+      check(end < 96);
+      const line = bytes.subarray(0, end).toString('latin1');
+      bytes = bytes.subarray(end + 1);
+      const match = /^@([a-f0-9]{64}) (delivered|requested|approved|denied|failed)$/.exec(line);
+      check(match);
+      return { digest: match[1], step: match[2] };
+    },
+    async line(guard) {
+      await this.until(() => {
+        guard?.();
+        return bytes.includes(10);
+      }, 125);
       const end = bytes.indexOf(10);
       const line = bytes.subarray(0, end);
       bytes = bytes.subarray(end + 1);
@@ -143,6 +157,7 @@ const fresh = { flag: 'wx', mode: 0o600 };
 // The mailbox only deposits data and watches for an independently approved
 // result. A disconnected channel is never reused, including after a crash.
 export async function serveMailbox(stage, input, output, hello = false) {
+  const tracked = hello === 'tracked';
   const contract = hello ? await import('../../src/main/hello-review/m1-contract.mjs') : null;
   const peer = channel(input, output);
   let heartbeat;
@@ -154,13 +169,25 @@ export async function serveMailbox(stage, input, output, hello = false) {
     }
     heartbeat = await open(join(stage, 'relay-active'), 'wx', 0o600);
     const nonce = randomBytes(32).toString('hex');
-    peer.send((hello ? 'DOSAI-HELLO-M1-1 ' : 'DOSAI-GEMMA-1 ') + nonce + '\n');
+    peer.send((tracked ? 'DOSAI-HELLO-M1-2 ' : hello ? 'DOSAI-HELLO-M1-1 ' : 'DOSAI-GEMMA-1 ') + nonce + '\n');
     const line = await peer.line();
     check(line.subarray(0, 65).toString('latin1') === nonce + ' ');
     const assignment = await (contract?.validateAssignment ?? validateGemmaAssignment)(parseStrictJsonBytes(line.subarray(65)));
     check(line.equals(Buffer.from(nonce + ' ' + JSON.stringify(assignment))));
     await heartbeat.writeFile(assignment.assignmentSha256);
     await writeFile(join(stage, 'relay-assignment.json'), JSON.stringify(assignment), fresh);
+    const digest = assignment.assignmentSha256;
+    const notify = step => peer.send('@' + digest + ' ' + step + '\n');
+    if (tracked) notify('delivered');
+    let requested = false;
+    let approved = false;
+    async function marker(step) {
+      const file = join(stage, 'hello-' + step + '-' + digest);
+      if (!await exists(file)) return false;
+      const info = await lstat(file);
+      check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077));
+      return true;
+    }
     const result = join(stage, 'result.json');
     let seen = 0;
     let last = performance.now();
@@ -172,8 +199,23 @@ export async function serveMailbox(stage, input, output, hello = false) {
         const now = new Date();
         await heartbeat.utimes(now, now);
       }
-      if (!await exists(join(stage, 'relay-result-ready'))) return false;
+      const ready = await exists(join(stage, 'relay-result-ready'));
+      if (tracked) {
+        if (!requested && await marker('requested')) { notify('requested'); requested = true; }
+        if (requested && await marker('denied')) {
+          check(!approved);
+          notify('denied');
+          return true;
+        }
+        if (requested && !approved && await marker('approved')) { notify('approved'); approved = true; }
+        if (await marker('failed')) { notify('failed'); return true; }
+      }
+      if (!ready) return false;
       const bytes = await readLocalReviewFile(result, '.json');
+      if (tracked && (!approved || parseStrictJsonBytes(bytes).status !== 'COMPLETED')) {
+        notify('failed');
+        return true;
+      }
       if (contract) contract.validateReceipt(assignment, parseStrictJsonBytes(bytes));
       else await parseGemmaReceipt(bytes, assignment);
       check(bytes.equals(Buffer.from(JSON.stringify(parseStrictJsonBytes(bytes)) + '\n')));
@@ -195,9 +237,9 @@ if (import.meta.main) {
     const [mode, root, ...extra] = process.argv.slice(2);
     check(process.versions.node === '24.18.0' && process.platform === 'darwin' && process.arch === 'arm64' &&
       !process.stdin.isTTY && !process.stdout.isTTY && !extra.length && root);
-    check(['--dashboard', '--mailbox', '--hello-mailbox'].includes(mode));
+    check(['--dashboard', '--mailbox', '--hello-mailbox', '--tracked-hello-mailbox'].includes(mode));
     if (mode === '--dashboard') await serveDashboard(root, process.stdin, process.stdout);
-    else await serveMailbox(root, process.stdin, process.stdout, mode === '--hello-mailbox');
+    else await serveMailbox(root, process.stdin, process.stdout, mode === '--tracked-hello-mailbox' ? 'tracked' : mode === '--hello-mailbox');
   } catch {
     console.error('DOSAI_GEMMA_RELAY_HELD');
     process.exitCode = 1;

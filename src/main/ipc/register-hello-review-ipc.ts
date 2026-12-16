@@ -7,7 +7,7 @@ import { openM1Dashboard } from '../hello-review/m1-store.mjs';
 import { isTrustedIpcSender } from '../security/application-policy.ts';
 
 export function registerHelloReviewIpc(isPackaged: boolean, userData: string): void {
-  type Controller = ReturnType<typeof openHelloDashboard> & Pick<ReturnType<typeof openM1Dashboard>, 'getM1' | 'sendM1' | 'stopM1'>;
+  type Controller = ReturnType<typeof openHelloDashboard> & Pick<ReturnType<typeof openM1Dashboard>, 'getM1' | 'pairM1' | 'sendM1' | 'stopM1'>;
   let current: { owner: BrowserWindow; controller: Controller } | undefined;
 
   function forWindow(owner: BrowserWindow): Controller {
@@ -28,6 +28,14 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
           buttons: ['Cancel', 'Send to M1'], defaultId: 0, cancelId: 0, noLink: true, signal,
         });
         return response === 1 && ready() && !signal.aborted ? digest : null;
+      }, async signal => {
+        if (!ready() || signal.aborted) return false;
+        const { response } = await dialog.showMessageBox(owner, {
+          type: 'question', title: 'DOSAI · Pair M1', message: 'Connect to the prepared M1 for one Hello! review?',
+          detail: 'Check the pinned Mac and memory. Sending and running the review each require separate approval.',
+          buttons: ['Cancel', 'Pair M1'], defaultId: 0, cancelId: 0, noLink: true, signal,
+        });
+        return response === 1 && ready() && !signal.aborted;
       });
       return paired;
     }
@@ -44,7 +52,7 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
       });
       return response === 1 && !signal.aborted && ready() ? digest : null;
     });
-    const controller = { ...offline, getM1: () => reviewer().getM1(), sendM1: () => reviewer().sendM1(),
+    const controller = { ...offline, getM1: () => reviewer().getM1(), pairM1: () => reviewer().pairM1(), sendM1: () => reviewer().sendM1(),
       stopM1: () => reviewer().stopM1() };
     current = { owner, controller };
     const interrupt = () => {
@@ -73,7 +81,7 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
         isMainFrame: frame !== null && frame === event.sender.mainFrame,
         ownerWebContentsId: owner.webContents.id, senderWebContentsId: event.sender.id,
       }, isPackaged)) throw new Error('Rejected untrusted Hello review request.');
-      if ((command === 'start' || command === 'sendM1') && (!owner.isFocused() || !owner.isVisible())) {
+      if ((command === 'start' || command === 'pairM1' || command === 'sendM1') && (!owner.isFocused() || !owner.isVisible())) {
         throw new Error('Focus DOSAI to start a review.');
       }
       try {

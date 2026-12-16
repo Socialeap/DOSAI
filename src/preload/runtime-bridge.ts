@@ -11,6 +11,7 @@ export function createRuntimeBridge(): DosaiBridge {
       start: noArgumentChannel(HELLO_REVIEW_IPC.start),
       stop: noArgumentChannel(HELLO_REVIEW_IPC.stop),
       getM1: noArgumentChannel(HELLO_REVIEW_IPC.getM1),
+      pairM1: noArgumentChannel(HELLO_REVIEW_IPC.pairM1),
       sendM1: noArgumentChannel(HELLO_REVIEW_IPC.sendM1),
       stopM1: noArgumentChannel(HELLO_REVIEW_IPC.stopM1),
     }),

@@ -1,0 +1,8 @@
+{
+  "schema_version": 8,
+  "supersedes": "docs/architecture/renderer-authority-policy-v7.json",
+  "accepted_adr": "docs/decisions/0001-runtime-and-privilege-boundaries.md",
+  "additional_allowed_calls": [
+    { "path": "window.dosai.helloReview.pairM1", "argument_count": 0 }
+  ]
+}

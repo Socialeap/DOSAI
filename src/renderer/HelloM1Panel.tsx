@@ -1,52 +1,83 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { M1HelloView } from '../contracts/hello-review';
 
-const labels = {
-  idle: 'Pair the M1 relay before sending.',
-  queued: 'Waiting for the paired M1 to collect the assignment.',
-  waiting: 'Sent · Waiting for local M1 approval or a report.',
-  held: 'Connection interrupted · Stop intake and check the M1.',
-  stopped: 'Intake stopped · Check the M1 for worker exit.',
-  complete: 'M1 report saved',
+const pairing = {
+  armed: 'M4 ready · Choose Pair M1 to check the connection.',
+  connecting: 'Checking M1 identity, available memory and reviewer files…',
+  paired: 'M1 connected · Ready for transfer approval.',
+  memory: 'M1 memory hold · Requires 70% free and normal pressure. Nothing sent.',
+  unavailable: 'M1 setup check failed · Check the desktop login, files and workload gate.',
+  unreachable: 'Connection lost · Verify the M1 and the one-use link.',
+  expired: 'Pairing expired · Check both Macs before preparing a new link.',
+  stopped: 'Pairing stopped · No automatic retry.',
 };
+const progress = {
+  transferring: 'Transfer approved · Waiting for M1 delivery confirmation.',
+  delivered: 'Delivered · Double-click DOSAI-Reviewer on the M1.',
+  requested: 'Approval requested · Compare the fingerprint on the M1 before approving.',
+  approved: 'M1 approved · Waiting for a validated report.',
+  denied: 'M1 approval denied · No automatic retry.',
+  'approved-held': 'M1 approved · Reviewer held before a valid report. Check the M1.',
+  failed: 'M1 reviewer held · Check the local reviewer before continuing.',
+};
+function describe(v: M1HelloView) {
+  if (v.status === 'stopped' && !v.pairing) return 'Intake stopped · Check the M1 for worker exit.';
+  if (v.status === 'queued') return 'Transfer approved · Waiting for the relay.';
+  if (v.status === 'held') {
+    if (v.progress === 'denied' || v.progress === 'failed' || v.progress === 'approved-held') return progress[v.progress];
+    return 'Connection interrupted · Stop intake and check the M1.';
+  }
+  if (v.status === 'waiting') return v.progress ? progress[v.progress] : 'Sent · M1 approval unconfirmed.';
+  if (v.pairing) return pairing[v.pairing];
+  return v.status === 'complete' ? 'M1 report saved' : 'Double-click DOSAI-Link on this Mac to enable pairing.';
+}
 
 export function HelloM1Panel() {
   const [view, setView] = useState<M1HelloView>();
-  const [sending, setSending] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [revision, refresh] = useState(0);
+  const revision = useRef(0);
   useEffect(() => {
-    let mounted = true;
     let timer: ReturnType<typeof setTimeout>;
+    let mounted = true;
     async function read() {
+      const ticket = revision.current;
       try {
         const next = await window.dosai.helloReview.getM1();
-        if (!mounted) return;
-        setView(next);
-        if (next.status === 'queued' || next.status === 'waiting') timer = setTimeout(() => void read(), 350);
+        if (mounted && ticket === revision.current) setView(next);
       } catch {
-        if (mounted) setError('Could not read the saved M1 status.');
+        if (mounted && ticket === revision.current) setError('Status unavailable. Check the local journal.');
       }
+      if (mounted) timer = setTimeout(read, view?.pairExpires || view?.status === 'waiting' ||
+        view?.status === 'queued' ? 400 : 1500);
     }
-    void read();
+    if (!busy && !error) void read();
     return () => { mounted = false; clearTimeout(timer); };
-  }, [revision]);
+  }, [busy, error, view?.pairExpires, view?.status]);
 
-  async function act(send: boolean) {
+  async function act(action: 'pair' | 'send' | 'stop') {
+    const ticket = ++revision.current;
+    setBusy(true);
     setError('');
-    if (send) setSending(true);
     try {
-      setView(send ? await window.dosai.helloReview.sendM1() : await window.dosai.helloReview.stopM1());
+      const next = action === 'pair' ? await window.dosai.helloReview.pairM1() :
+        action === 'send' ? await window.dosai.helloReview.sendM1() : await window.dosai.helloReview.stopM1();
+      if (ticket === revision.current) setView(next);
     } catch {
-      setError(send ? 'Send unavailable. Check the one-use Hello! relay and saved status.' :
-        'Stop unconfirmed. Check both Macs.');
-    } finally {
-      if (send) setSending(false);
-      refresh(n => n + 1);
-    }
+      if (ticket === revision.current) setError(action === 'stop' ? 'Stop unconfirmed. Check both Macs.' :
+        'Request unconfirmed. Check status before continuing.');
+    } finally { if (ticket === revision.current) setBusy(false); }
   }
-
   const active = view && ['queued', 'waiting', 'held'].includes(view.status);
+  const pending = !!view?.pairExpires;
+  const ready = view?.pairing === 'paired';
+  const seconds = Math.max(0, Math.ceil(((view?.pairExpires ?? 0) - Date.now()) / 1000));
+  const prior = !!view?.pairing && !!view.digest && !active;
+  const denied = !prior && view?.progress === 'denied';
+  const legacy = view?.status === 'complete' && !view.progress && !prior;
+  const step = !view || error ? 0 : prior ? (ready ? 1 : 0) : view.status === 'complete' ? 4 :
+    view.progress === 'approved' || view.progress === 'approved-held' ? 3 : view.progress && view.progress !== 'transferring' ? 2 :
+    ready || view.digest ? 1 : 0;
   return (
     <section className="hello-panel hello-m1" aria-labelledby="m1-heading">
       <header>
@@ -55,19 +86,31 @@ export function HelloM1Panel() {
           <h2 id="m1-heading">Gemma 4 on M1</h2>
         </div>
         <div className="actions">
-          {active || sending ?
-            <button onClick={() => void act(false)}>Stop M1 review</button> :
-            <button disabled={!view || !!error} onClick={() => void act(true)}>Send Hello! to M1</button>}
+          {!active && !busy && !ready && <button disabled={view?.pairing !== 'armed' || !!error}
+            onClick={() => void act('pair')}>Pair M1</button>}
+          {!active && !busy && <button disabled={!ready || !!error}
+            onClick={() => void act('send')}>Send Hello! to M1</button>}
+          {(active || pending || busy || error) && <button onClick={() => void act('stop')}>Stop M1 review</button>}
         </div>
       </header>
-      <div className="hello-status" role="status">
-        <strong>{view ? labels[view.status] : 'Checking local status'}</strong>
-        {view?.reportStatus && <span>{view.reportStatus} · {view.findings} reported</span>}
+      <ol className="m1-steps" aria-label="Confirmed milestones">
+        {['Paired', 'Delivered', 'M1 approved', 'Report saved'].map((label, i) =>
+          <li key={label} className={step > i && !(legacy && i === 2) ? 'confirmed' : ''}>
+            {denied && i === 2 ? 'Approval denied' : legacy && i === 2 ? 'Approval untracked' : (step > i ? '✓ ' : (i + 1) + ' ') + label}</li>)}
+      </ol>
+      <div className="hello-status">
+        <strong role="status">{error ? 'Connection status unknown' : busy ? 'Waiting for confirmation…' :
+          view ? describe(view) : 'Checking local status…'}</strong>
+        {pending && !active && !error && <span>{seconds}s remaining</span>}
       </div>
-      {view?.recommendation && <p className="hello-summary">Local rule-based summary · {view.recommendation}</p>}
-      {view?.digest && <details><summary>Approval fingerprint</summary><code>{view.digest}</code></details>}
+      {view?.recommendation && <p className="hello-summary">
+        {prior ? 'Previous report · ' : ''}{view.reportStatus} · {view.findings} reported · Local rule-based summary · {view.recommendation}
+      </p>}
+      {view?.digest && <details key={view.digest} open={view.status === 'waiting'}>
+        <summary>{prior ? 'Previous approval fingerprint' : 'Approval fingerprint'}</summary><code>{view.digest}</code>
+      </details>}
       {error && <div role="alert" className="error">{error}{' '}
-        <button onClick={() => { setError(''); refresh(n => n + 1); }}>Check status</button></div>}
+        <button onClick={() => setError('')}>Check status</button></div>}
     </section>
   );
 }

@@ -1,5 +1,5 @@
 // Operator only. This entry point never runs inside the desktop or the reviewer.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { serveDashboard } from './gemma-dashboard-relay.mjs';
@@ -21,20 +21,47 @@ export function mailboxArguments(stage, hello = false) {
     '-i', join(homedir(), '.ssh/id_ed25519_codex_m1'), 'macmini',
     'test "$(/usr/sbin/sysctl -n hw.model)" = Macmini9,1 && cd ' + stage +
     ' && exec /usr/bin/env -i HOME=' + stage + ' PATH=/usr/bin:/bin /usr/bin/sandbox-exec -p \'' +
-    profile + '\' ' + stage + '/node-24.18.0 ' + mailbox + (hello ? ' --hello-mailbox ' : ' --mailbox ') + stage,
+    profile + '\' ' + stage + '/node-24.18.0 ' + mailbox + (hello === 'tracked' ? ' --tracked-hello-mailbox ' : hello ? ' --hello-mailbox ' : ' --mailbox ') + stage,
   ];
+}
+
+async function probeM1(stage, manifest, reviewerHash) {
+  const { probeScript } = await import('./hello-shortcuts.mjs');
+  const input = probeScript(stage, manifest, reviewerHash);
+  const args = mailboxArguments(stage).slice(0, -1);
+  return new Promise(resolve => {
+    const child = execFile('/usr/bin/ssh', [...args, '/bin/zsh -f -s'], {
+      timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 4096, env: { PATH: '/usr/bin:/bin' },
+    }, (error, stdout) => {
+      if (error?.code === 75) resolve('memory');
+      else if (error?.code === 255) resolve('unreachable');
+      else resolve(!error && stdout === 'DOSAI_READY\n' ? 'ready' : 'unavailable');
+    });
+    child.stdin.on('error', () => resolve('unreachable'));
+    child.stdin.end(input);
+  });
 }
 
 async function pair() {
   const args = process.argv.slice(2);
-  const hello = args[0] === '--hello';
+  const tracked = args[0] === '--arm-hello';
+  const hello = tracked || args[0] === '--hello';
   const [stage, ...extra] = hello ? args.slice(1) : args;
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
-      extra.length || !process.stdin.isTTY || !process.stdout.isTTY || process.env.SSH_CONNECTION ||
+      extra.length !== (tracked ? 2 : 0) || !process.stdin.isTTY || !process.stdout.isTTY || process.env.SSH_CONNECTION ||
       process.env.SSH_TTY || process.env.NODE_OPTIONS) throw new Error('Local operator required.');
   const profile = join(homedir(), 'Library/Application Support/DOSAI');
+  if (tracked) {
+    const { awaitDashboardPair } = await import('./hello-pairing.mjs');
+    return awaitDashboardPair(profile, () => probeM1(stage, ...extra),
+      id => connect(profile, stage, hello, id));
+  }
+  return connect(profile, stage, hello);
+}
+
+async function connect(profile, stage, hello, invite) {
   const serve = hello ? (await import('./hello-m1-relay.mjs')).serveHello : serveDashboard;
-  const child = spawn('/usr/bin/ssh', mailboxArguments(stage, hello), {
+  const child = spawn('/usr/bin/ssh', mailboxArguments(stage, invite ? 'tracked' : hello), {
     env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'ignore'], timeout: 435_000, killSignal: 'SIGKILL',
   });
   const closed = new Promise(resolve => {
@@ -42,7 +69,7 @@ async function pair() {
     child.once('close', code => resolve(code === 0));
   });
   try {
-    await serve(profile, child.stdout, child.stdin, () => closed);
+    await serve(profile, child.stdout, child.stdin, () => closed, invite);
     console.log(hello ? 'One matching Hello! reviewer report saved.' : 'One matching synthetic receipt saved.');
   } finally {
     if (child.exitCode === null) child.kill();

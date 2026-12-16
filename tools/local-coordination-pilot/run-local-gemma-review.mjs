@@ -233,6 +233,11 @@ async function run() {
     throw new Error('The Gemma assignment uses a different execution plan.');
   }
   const approvalSha256 = assignment?.assignmentSha256 ?? digest;
+  // Progress is observational only. The native response and final gates
+  // remain mandatory. Exclusive directories publish complete markers atomically.
+  const mark = async step => {
+    if (hello && linked) await mkdir(join(stage, 'hello-' + step + '-' + approvalSha256), { mode: 0o700 });
+  };
   const checkLink = () => linked ? requireRelayActive(stage, approvalSha256) : Promise.resolve();
   await checkLink();
 
@@ -352,12 +357,19 @@ async function run() {
       async confirm(_plan, planSha256, signal) {
         await checkLink();
         signal.throwIfAborted();
-        const reply = await exec(sandbox, ['-p', noNetwork, approval, hello ? '--approve-hello' : '--approve', planSha256], {
-          ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
-        });
-        return reply.stdout.trim();
+        await mark('requested');
+        try {
+          const reply = await exec(sandbox, ['-p', noNetwork, approval, hello ? '--approve-hello' : '--approve', planSha256], {
+            ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
+          });
+          return reply.stdout.trim();
+        } catch (error) {
+          if (error.code === 3 && !signal.aborted) await mark('denied');
+          throw error;
+        }
       },
       async complete(request) {
+        await mark('approved');
         const current = await lstat(model, { bigint: true });
         if (!current.isFile() || fileIdentity(current) !== verifiedModel.identity) {
           throw new Error('The private Gemma snapshot changed after preflight.');

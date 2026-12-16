@@ -30,6 +30,16 @@ const hello = JSON.parse(
 const pairedHello = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v7.json'), 'utf8'),
 );
+const pairing = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v8.json'), 'utf8'),
+);
+test('pairing accepts no endpoint, credentials or approval arguments', () => {
+  assert.deepEqual(pairing, {
+    schema_version: 8, supersedes: 'docs/architecture/renderer-authority-policy-v7.json',
+    accepted_adr: 'docs/decisions/0001-runtime-and-privilege-boundaries.md',
+    additional_allowed_calls: [{ path: 'window.dosai.helloReview.pairM1', argument_count: 0 }],
+  });
+});
 const policy = {
   ...baseline,
   typed_bridge: {
@@ -39,7 +49,7 @@ const policy = {
       ...taggedHandoff.additional_allowed_calls, ...reviewIntake.additional_allowed_calls,
       ...gemma.additional_allowed_calls,
       ...hello.additional_allowed_calls,
-      ...pairedHello.additional_allowed_calls,
+      ...pairedHello.additional_allowed_calls, ...pairing.additional_allowed_calls,
     ],
   },
 };
@@ -149,6 +159,7 @@ test('malicious renderer fixtures fail in every forbidden authority category', (
   const fixtures = [
     ['arbitrary_ipc', 'window.dosai.helloReview.start({approved:true})'],
     ['arbitrary_ipc', 'window.dosai.helloReview.approve()'],
+    ['arbitrary_ipc', 'window.dosai.helloReview.pairM1({host:1})'],
     ['arbitrary_ipc', 'window.dosai.helloReview.sendM1({approved:true})'],
     ['arbitrary_ipc', 'window.dosai.review.sendGemmaAssignment("other-host")'],
     ['arbitrary_ipc', 'window.dosai.review.launchGemma()'],
