@@ -79,7 +79,7 @@ fi
 codesign --verify --deep --strict "$app" || hold
 [[ $(shasum -a 256 "$app/Contents/Resources/app.asar" | awk '{print $1}') == ${pin(appHash)} ]] || hold
 mkdir -m 700 link-started
-print "In DOSAI choose Pair M1. Leave this window open."
+print "Leave this window open. Choose Connect M1 in DOSAI when ready."
 exec ${gate}pair-gemma-dashboard.mjs" --arm-hello ${stage} ${manifest} ${hash(reviewer)}
 `;
   return { link, reviewer, manifest };

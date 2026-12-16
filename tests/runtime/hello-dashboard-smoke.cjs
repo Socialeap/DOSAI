@@ -112,9 +112,11 @@ if (!process.versions.electron) {
       else await see('Double-click DOSAI-Link');
       const store = openM1Store(join(dir, 'hello-m1'));
       try {
-        const id = store.arm();
+        const id = store.arm('standby');
         await see('M4 ready');
-        await press('Pair M1');
+        assert.ok(!(await read(m1 + '.innerText')).includes('s remaining'));
+        assert.deepEqual(approvals, []);
+        await press('Connect M1');
         await see('Checking M1 identity');
         const link = store.offer(id);
         await see('M1 connected');

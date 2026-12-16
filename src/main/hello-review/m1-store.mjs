@@ -5,6 +5,8 @@ import { openJournal } from '../tagged-handoff/relay-journal.mjs';
 import { assignmentFor, check, summary, validateAssignment, validateReceipt } from './m1-contract.mjs';
 
 const fresh = (until, span) => Number.isSafeInteger(until) && until > Date.now() && until <= Date.now() + span;
+// Local liveness only. Standby cannot authorize a probe or a transfer.
+const standbyMs = 30_000;
 const progressField = progress => progress === undefined ? {} : { progress };
 const pending = status => ['queued', 'waiting'].includes(status);
 
@@ -53,26 +55,51 @@ export function openM1Store(root) {
       check(Number.isSafeInteger(revision) && revision >= 0 && (tracked === undefined || typeof tracked === 'boolean'));
       check(isDeepStrictEqual(state, { id, expires, revision, ...(tracked === undefined ? {} : { tracked }) }));
     } else check(isDeepStrictEqual(state, { id, expires, phase }));
-    check(['armed', 'connecting', 'paired', 'unreachable', 'memory', 'unavailable', 'stopped'].includes(phase));
-    if (!['armed', 'connecting', 'paired'].includes(phase)) {
+    check(['standby', 'armed', 'connecting', 'paired', 'unreachable', 'memory', 'unavailable', 'stopped'].includes(phase));
+    if (!['standby', 'armed', 'connecting', 'paired'].includes(phase)) {
       check(expires === null);
       return { pairing: phase };
+    }
+    if (phase === 'standby') {
+      return fresh(expires, standbyMs) ? { pairing: phase, invite: id } : { pairing: 'expired' };
     }
     if (!fresh(expires, phase === 'connecting' ? 30_000 : 120_000)) return { pairing: 'expired' };
     return { pairing: phase, pairExpires: expires, invite: id };
   }
-  function arm() {
+  function arm(phase = 'armed') {
+    check(phase === 'armed' || phase === 'standby');
     const current = read();
     const prev = links.read();
     check(!connection().invite && !pending(current.state?.status) && current.state?.status !== 'held');
     const id = randomUUID();
-    links.append(prev.revision, { id, phase: 'armed', expires: Date.now() + 120_000 });
+    links.append(prev.revision, { id, phase, expires: Date.now() + (phase === 'standby' ? standbyMs : 120_000) });
     return id;
   }
-  function request(id) {
+  function maintainStandby(id) {
     const { revision, state } = links.read();
-    check(state?.id === id && state.phase === 'armed' && fresh(state.expires, 120_000));
-    links.append(revision, { id, phase: 'connecting', expires: Date.now() + 30_000 });
+    check(state?.id === id);
+    if (state.phase === 'connecting' && fresh(state.expires, 30_000)) return false;
+    check(state.phase === 'standby' && fresh(state.expires, standbyMs));
+    if (state.expires - Date.now() <= standbyMs / 2) {
+      try { links.append(revision, { id, phase: 'standby', expires: Date.now() + standbyMs }); }
+      catch (error) {
+        // A simultaneous click or Stop owns the newer revision. Never overwrite it.
+        if (error.message !== 'STALE_CHECKPOINT') throw error;
+      }
+    }
+    return true;
+  }
+  function request(id) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { revision, state } = links.read();
+      check(state?.id === id && (state.phase === 'armed' || state.phase === 'standby'));
+      check(fresh(state.expires, state.phase === 'standby' ? standbyMs : 120_000));
+      try { return links.append(revision, { id, phase: 'connecting', expires: Date.now() + 30_000 }); }
+      catch (error) {
+        // Only recheck the same invitation if its idle heartbeat won the race.
+        if (error.message !== 'STALE_CHECKPOINT' || state.phase !== 'standby' || attempt) throw error;
+      }
+    }
   }
   function disconnect(id, phase) {
     check(['unreachable', 'memory', 'unavailable', 'stopped'].includes(phase));
@@ -188,7 +215,7 @@ export function openM1Store(root) {
         recommendation: summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
     };
   }
-  return { arm, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, snapshot,
+  return { arm, maintainStandby, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, snapshot,
     hold: id => fence(id, 'held'), stop: id => fence(id, 'stopped'),
     close() { reviews.close(); links.close(); pulses.close(); } };
 }
@@ -207,7 +234,7 @@ export function openM1Dashboard(root, approve, confirmPair) {
   async function pairM1() {
     check(!approval);
     const { invite, pairing: phase } = store.connection();
-    check(phase === 'armed' && invite);
+    check((phase === 'standby' || phase === 'armed') && invite);
     shownInvite = invite;
     const controller = new AbortController();
     approval = controller;

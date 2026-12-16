@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { M1HelloView } from '../contracts/hello-review';
 
 const pairing = {
-  armed: 'M4 ready · Choose Pair M1 to check the connection.',
+  standby: 'M4 ready · Connect when you’re ready.',
+  armed: 'M4 ready · Connect before this link expires.',
   connecting: 'Checking M1 identity, available memory and reviewer files…',
   paired: 'M1 connected · Ready for transfer approval.',
   memory: 'M1 memory hold · Requires 70% free and normal pressure. Nothing sent.',
@@ -69,6 +70,7 @@ export function HelloM1Panel() {
     } finally { if (ticket === revision.current) setBusy(false); }
   }
   const active = view && ['queued', 'waiting', 'held'].includes(view.status);
+  const standby = view?.pairing === 'standby';
   const pending = !!view?.pairExpires;
   const ready = view?.pairing === 'paired';
   const seconds = Math.max(0, Math.ceil(((view?.pairExpires ?? 0) - Date.now()) / 1000));
@@ -86,11 +88,11 @@ export function HelloM1Panel() {
           <h2 id="m1-heading">Gemma 4 on M1</h2>
         </div>
         <div className="actions">
-          {!active && !busy && !ready && <button disabled={view?.pairing !== 'armed' || !!error}
-            onClick={() => void act('pair')}>Pair M1</button>}
+          {!active && !busy && !ready && <button disabled={(!standby && view?.pairing !== 'armed') || !!error}
+            onClick={() => void act('pair')}>Connect M1</button>}
           {!active && !busy && <button disabled={!ready || !!error}
             onClick={() => void act('send')}>Send Hello! to M1</button>}
-          {(active || pending || busy || error) && <button onClick={() => void act('stop')}>Stop M1 review</button>}
+          {(active || standby || pending || busy || error) && <button onClick={() => void act('stop')}>Stop M1 review</button>}
         </div>
       </header>
       <ol className="m1-steps" aria-label="Confirmed milestones">

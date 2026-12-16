@@ -13,7 +13,7 @@ export interface HelloReviewView {
 
 export interface M1HelloView {
   readonly status: 'idle' | 'queued' | 'waiting' | 'held' | 'stopped' | 'complete';
-  readonly pairing?: 'armed' | 'connecting' | 'paired' | 'expired' | 'unreachable' | 'unavailable' | 'memory' | 'stopped';
+  readonly pairing?: 'standby' | 'armed' | 'connecting' | 'paired' | 'expired' | 'unreachable' | 'unavailable' | 'memory' | 'stopped';
   readonly pairExpires?: number;
   readonly progress?: 'transferring' | 'delivered' | 'requested' | 'approved' | 'denied' | 'failed' | 'approved-held';
   readonly assignmentId?: string;
