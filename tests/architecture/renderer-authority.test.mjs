@@ -24,6 +24,9 @@ const reviewIntake = JSON.parse(
 const gemma = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v5.json'), 'utf8'),
 );
+const hello = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v6.json'), 'utf8'),
+);
 const policy = {
   ...baseline,
   typed_bridge: {
@@ -32,6 +35,7 @@ const policy = {
       ...baseline.typed_bridge.allowed_calls, ...successor.additional_allowed_calls,
       ...taggedHandoff.additional_allowed_calls, ...reviewIntake.additional_allowed_calls,
       ...gemma.additional_allowed_calls,
+      ...hello.additional_allowed_calls,
     ],
   },
 };
@@ -117,8 +121,20 @@ test('Gemma permits only the six local calls and an argument-free send request',
   });
 });
 
+test('offline Hello review exposes only status, start and stop with no arguments', () => {
+  assert.deepEqual(hello, {
+    schema_version: 6,
+    supersedes: 'docs/architecture/renderer-authority-policy-v5.json',
+    accepted_adr: baseline.accepted_adr,
+    additional_allowed_calls: ['getSnapshot', 'start', 'stop']
+      .map(method => ({ path: 'window.dosai.helloReview.' + method, argument_count: 0 })),
+  });
+});
+
 test('malicious renderer fixtures fail in every forbidden authority category', () => {
   const fixtures = [
+    ['arbitrary_ipc', 'window.dosai.helloReview.start({approved:true})'],
+    ['arbitrary_ipc', 'window.dosai.helloReview.approve()'],
     ['arbitrary_ipc', 'window.dosai.review.sendGemmaAssignment("other-host")'],
     ['arbitrary_ipc', 'window.dosai.review.launchGemma()'],
     ['arbitrary_ipc', 'const bridge = window.dosai.review; bridge.sendGemmaAssignment()'],

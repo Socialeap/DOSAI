@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import { join } from 'node:path';
 
 import { registerApplicationIpc } from './ipc/register-application-ipc';
+import { registerHelloReviewIpc } from './ipc/register-hello-review-ipc';
 import { registerReviewIpc } from './ipc/register-review-ipc';
 import { registerTaggedHandoffIpc } from './ipc/register-tagged-handoff-ipc';
 import { createGemmaFixtureStore } from './review/gemma-fixture-store';
@@ -32,6 +33,7 @@ void app.whenReady().then(async () => {
     gemmaAssignment.close();
   });
   registerTaggedHandoffIpc(app.isPackaged, userData);
+  registerHelloReviewIpc(app.isPackaged, userData);
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
   app.on('activate', () => {

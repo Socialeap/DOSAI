@@ -1,7 +1,7 @@
 # Hello! review comparison • offline preparation
 
 Status is **HOLD for live use**. Prepared by an unclassified assistant.
-The [packet](../../tools/local-coordination-pilot/hello-review-task.mjs) is shared
+The [packet](../../src/main/hello-review/hello-review-task.mjs) is shared
 with the [offline scorer](../../tests/fixtures/coordination/hello-review-benchmark.mjs).
 The coordination fixture cannot read the rubric or measurements through its
 packet. No client is connected and no Hello! source is executed.
@@ -19,6 +19,40 @@ source tree and run history out of both review contexts. Use fresh sessions
 with the same role assignments, prompts, model versions and settings. The lead
 delegates the review, then returns a recommendation evaluating the evidence.
 A digest acknowledgment alone is incomplete.
+
+## Desktop rehearsal
+
+In a build containing this panel, open **Hello! · Button label review**.
+Both roles use scripted replies on this Mac. The dashboard uses the same
+[session](../../src/main/hello-review/session.mjs) and validation rules as the
+offline tests. Its delays make progress visible and must never enter the benchmark.
+
+1. Choose **Start rehearsal**. Check the assignment in the local lead dialog.
+   **Approve lead** covers assignment and recommendation for that rehearsal.
+2. Check that the reviewer dialog shows the same assignment ID. Choose
+   **Approve reviewer** to run the scripted coverage check. Each dialog
+   defaults to Cancel and expires after 60 seconds. A denial or interruption
+   leaves work on hold. Use **Stop review** to close a held rehearsal.
+3. Expect two findings and a recommendation covering short limits, Unicode
+   and an exact-fit control. Reopen DOSAI to see the latest saved state.
+4. Choose **New rehearsal** for a separate assignment with fresh approvals.
+   Select **Stop review** during **Preparing recommendation**. After relaunch,
+   expect **Stopped · Report saved**, two findings and no recommendation.
+   Stopping before the report arrives leaves no findings for that rehearsal.
+
+Each rehearsal uses a separate local SQLite journal. Only the latest appears.
+Reopening cannot approve or replay work. A failed read, unknown Stop status
+or mismatched record requires investigation before another attempt.
+
+For offline QA on macOS, use pinned Node 24.18.0 and freshly built main,
+preload and renderer bundles. The smoke test launches unpackaged Electron
+three times under the production URL policy with a disposable profile and
+simulated dialog responses. Verify actual native dialogs and signing separately.
+
+```sh
+"$HOME/.local/bin/codex-heavy" node --test --test-concurrency=1 tests/review/hello-review-ipc.test.mjs
+"$HOME/.local/bin/codex-heavy" node tests/runtime/hello-dashboard-smoke.cjs
+```
 
 ## Offline lead review
 
@@ -38,7 +72,7 @@ SQLite. It is separate from the Dock app and the M1 execution plan.
 1. Both roles must pass the existing offline cost and availability checks.
    One approval binds the lead's two turns and one review. Reviewer approval
    separately binds its assignment digest. The lead delegates once.
-2. The [review contract](../../tools/local-coordination-pilot/hello-review.mjs)
+2. The [review contract](../../src/main/hello-review/hello-review.mjs)
    accepts a bounded report for that assignment. A star represents one emoji
    and A represents a single ASCII letter. The supervisor checks proposed
    counterexamples against the stated behavior before saving them. It rejects

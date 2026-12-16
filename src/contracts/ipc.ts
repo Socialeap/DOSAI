@@ -1,4 +1,5 @@
 import type { ReviewBridge } from './review-session';
+import type { HelloReviewBridge } from './hello-review';
 import type { RuntimeSnapshot } from './runtime';
 import type { TaggedHandoffBridge } from './tagged-handoff';
 
@@ -29,11 +30,18 @@ export const TAGGED_HANDOFF_IPC = Object.freeze({
   stop: 'dosai:tagged-handoff:stop',
 } as const);
 
+export const HELLO_REVIEW_IPC = Object.freeze({
+  getSnapshot: 'dosai:hello-review:get-snapshot',
+  start: 'dosai:hello-review:start',
+  stop: 'dosai:hello-review:stop',
+} as const);
+
 export interface RuntimeBridge {
   getSnapshot(): Promise<RuntimeSnapshot>;
 }
 
 export interface DosaiBridge {
+  readonly helloReview: HelloReviewBridge;
   readonly runtime: RuntimeBridge;
   readonly review: ReviewBridge;
   readonly taggedHandoff: TaggedHandoffBridge;
