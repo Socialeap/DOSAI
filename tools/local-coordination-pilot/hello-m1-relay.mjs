@@ -5,15 +5,22 @@ import { check } from '../../src/main/hello-review/m1-contract.mjs';
 import { openM1Store } from '../../src/main/hello-review/m1-store.mjs';
 import { channel, directory } from './gemma-dashboard-relay.mjs';
 
-export async function serveHello(profile, input, output, transportClosed) {
+export async function serveHello(profile, input, output, transportClosed, invite) {
   const peer = channel(input, output);
   let store, link;
   try {
     await directory(profile);
-    const hello = (await peer.line()).toString('latin1');
-    check(/^DOSAI-HELLO-M1-1 [0-9a-f]{64}$/.test(hello) && !peer.bytes.length);
-    store = openM1Store(join(profile, 'hello-m1'));
-    link = store.offer();
+    if (invite) store = openM1Store(join(profile, 'hello-m1'));
+    const hello = (await peer.line(() => {
+      if (invite) {
+        const current = store.connection();
+        check(current.invite === invite && current.pairing === 'connecting');
+      }
+    })).toString('latin1');
+    const header = invite ? /^DOSAI-HELLO-M1-2 [0-9a-f]{64}$/ : /^DOSAI-HELLO-M1-1 [0-9a-f]{64}$/;
+    check(header.test(hello) && !peer.bytes.length);
+    store ??= openM1Store(join(profile, 'hello-m1'));
+    link = store.offer(invite);
     let assignment;
     await peer.until(() => {
       check(!peer.bytes.length && !peer.ended);
@@ -26,6 +33,12 @@ export async function serveHello(profile, input, output, transportClosed) {
     let pulse = performance.now();
     await peer.until(() => {
       store.waiting(link);
+      if (invite) {
+        for (let frame = peer.takeProgress(); frame; frame = peer.takeProgress()) {
+          store.progress(link, frame.digest, frame.step);
+          check(frame.step !== 'denied' && frame.step !== 'failed');
+        }
+      }
       check(peer.bytes.length <= 1024);
       if (peer.ended) return true;
       if (performance.now() - pulse >= 1000) {
@@ -44,6 +57,7 @@ export async function serveHello(profile, input, output, transportClosed) {
     try {
       if (link) {
         store.hold(link.id);
+        if (invite) store.disconnect(invite, 'unreachable');
         link.close();
       }
     } finally { store?.close(); }

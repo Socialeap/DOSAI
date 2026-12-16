@@ -82,7 +82,7 @@ async function until(phase) {
 test('Hello review exposes only trusted zero-argument calls and fails closed at either dialog', async t => {
   const { owner, dialogs, decisions } = launch(t);
   assert.ok(Object.isFrozen(api));
-  assert.deepEqual(Object.keys(api), ['getSnapshot', 'start', 'stop', 'getM1', 'sendM1', 'stopM1']);
+  assert.deepEqual(Object.keys(api), ['getSnapshot', 'start', 'stop', 'getM1', 'pairM1', 'sendM1', 'stopM1']);
   assert.deepEqual([...handlers.keys()], Object.values(HELLO_REVIEW_IPC));
   for (const name of Object.keys(api)) {
     await assert.rejects(api[name]({ approved: true }), /no arguments/);
@@ -344,3 +344,223 @@ for (const scenario of ['success', 'stop', 'bad-exit', 'stop-at-eof']) {
     }
   });
 }
+
+test('an invitation is one-use, focused, deny by default and never restored as consent', async t => {
+  const { root, owner, decisions, dialogs, reopen } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  await assert.rejects(api.pairM1());
+  const id = store.arm();
+  assert.throws(() => store.arm());
+  owner.focused = false;
+  await assert.rejects(api.pairM1(), /Focus/);
+  owner.focused = true;
+  assert.equal((await api.pairM1()).pairing, 'armed');
+  assert.equal(dialogs[0].defaultId, 0);
+  assert.equal(dialogs[0].cancelId, 0);
+  assert.throws(() => store.offer(id));
+  const late = Promise.withResolvers();
+  decisions.push(() => late.promise);
+  const pending = api.pairM1();
+  await delay(0);
+  await api.stopM1();
+  late.resolve(accept());
+  await assert.rejects(pending);
+  assert.throws(() => store.request(id));
+  const fresh = store.arm();
+  decisions.push(accept);
+  const view = await api.pairM1();
+  assert.equal(view.pairing, 'connecting');
+  assert.equal(view.invite, undefined);
+  await assert.rejects(api.pairM1());
+  await assert.rejects(api.sendM1());
+  reopen();
+  assert.equal((await api.getM1()).pairing, 'stopped');
+  assert.throws(() => store.offer(fresh));
+  store.arm();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 120001);
+  assert.equal((await api.getM1()).pairing, 'expired');
+  await assert.rejects(api.pairM1());
+});
+
+for (const reason of ['memory', 'unreachable', 'unavailable', 'stop-during-probe']) {
+  test('dashboard preflight never opens a mailbox on ' + reason, async t => {
+    const { root, decisions } = launch(t);
+    const { awaitDashboardPair } = await import('../../tools/local-coordination-pilot/hello-pairing.mjs');
+    let calls = 0;
+    const run = awaitDashboardPair(root, async () => {
+      if (reason === 'stop-during-probe') { await api.stopM1(); return 'ready'; }
+      return reason;
+    }, () => { calls++; });
+    await waitFor(async () => (await api.getM1()).pairing === 'armed');
+    decisions.push(accept);
+    assert.equal((await api.pairM1()).pairing, 'connecting');
+    await assert.rejects(run);
+    assert.equal(calls, 0);
+    const saved = await api.getM1();
+    assert.equal(saved.pairing, reason === 'stop-during-probe' ? 'stopped' : reason);
+    assert.equal(saved.status, 'idle');
+    await assert.rejects(api.sendM1());
+  });
+}
+
+for (const scenario of ['success', 'deny', 'stop', 'no-approval', 'failure', 'after-approval-failure']) {
+  test('tracked mailbox and dashboard · ' + scenario, { skip: process.platform !== 'darwin' }, async t => {
+    const { root, decisions, dialogs, reopen } = launch(t);
+    const { awaitDashboardPair } = await import('../../tools/local-coordination-pilot/hello-pairing.mjs');
+    const { mkdirSync } = await import('node:fs');
+    const stage = mkdtempSync('/private/tmp/dosai-gemma-pilot.');
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let remote;
+    const operator = awaitDashboardPair(root, async () => 'ready', id => {
+      remote = Promise.allSettled([serveMailbox(stage, output, input, 'tracked')]);
+      return serveHello(root, input, output, async () => (await remote)[0].status === 'fulfilled', id);
+    });
+    const settled = Promise.allSettled([operator]);
+    try {
+      await waitFor(async () => (await api.getM1()).pairing === 'armed');
+      decisions.push(accept);
+      await api.pairM1();
+      await waitFor(async () => (await api.getM1()).pairing === 'paired');
+      assert.equal((await api.sendM1()).status, 'idle'); // transfer cancelled
+      assert.ok(!existsSync(join(stage, 'relay-assignment.json')));
+      decisions.push(accept);
+      const queued = await api.sendM1();
+      await waitFor(async () => (await api.getM1()).progress === 'delivered');
+      const assignment = JSON.parse(readFileSync(join(stage, 'relay-assignment.json')));
+      assert.equal(assignment.assignmentSha256, queued.digest);
+      const mark = step => mkdirSync(join(stage, 'hello-' + step + '-' + queued.digest), { mode: 0o700 });
+      mark('requested');
+      await waitFor(async () => (await api.getM1()).progress === 'requested');
+      if (scenario === 'deny') mark('denied');
+      else if (scenario === 'failure') mark('failed');
+      else {
+        if (scenario !== 'no-approval') {
+          mark('approved');
+          await waitFor(async () => (await api.getM1()).progress === 'approved');
+        }
+        if (scenario === 'stop') {
+          await api.stopM1();
+          await waitFor(() => existsSync(join(stage, 'relay-ended')));
+        }
+        const { planSha256, assignmentId, assignmentSha256 } = assignment;
+        const result = { status: 'COMPLETED', modelLaunchAttempted: true, planSha256,
+          report: parseModelReply(assignment, reply), assignmentId, assignmentSha256,
+          workerIO: { stdoutBytes: reply.length, stderrBytes: 0 } };
+        if (scenario === 'after-approval-failure') mark('failed');
+        writeFileSync(join(stage, 'result.json'), JSON.stringify(result) + '\n', { mode: 0o600 });
+        writeFileSync(join(stage, 'relay-result-ready'), '', { mode: 0o600 });
+      }
+      assert.equal((await settled)[0].status, scenario === 'success' ? 'fulfilled' : 'rejected');
+      const saved = await api.getM1();
+      assert.equal(saved.status, scenario === 'success' ? 'complete' : scenario === 'stop' ? 'stopped' : 'held');
+      assert.equal(saved.progress, scenario === 'after-approval-failure' ? 'approved-held' : scenario === 'deny' ? 'denied' :
+        ['success', 'stop'].includes(scenario) ? 'approved' : 'failed');
+      assert.equal(saved.findings, scenario === 'success' ? 1 : undefined);
+      assert.equal(saved.digest, queued.digest);
+      reopen();
+      assert.deepEqual(await api.getM1(), saved);
+      assert.equal(dialogs.length, 3);
+    } finally {
+      input.end();
+      output.end();
+      await settled;
+      await remote;
+      rmSync(stage, { recursive: true, force: true });
+    }
+  });
+}
+
+test('no early approval, wrong fingerprint, repeated delivery or progress after Stop', t => {
+  const { root } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  const id = store.arm();
+  store.request(id);
+  const link = store.offer(id);
+  store.queue(store.proposal());
+  const { assignmentSha256: digest } = store.claim(link);
+  link.close();
+  assert.throws(() => store.progress(link, digest, 'approved'));
+  assert.throws(() => store.progress(link, '0'.repeat(64), 'delivered'));
+  store.progress(link, digest, 'delivered');
+  assert.throws(() => store.progress(link, digest, 'delivered'));
+  store.stop(id);
+  assert.throws(() => store.progress(link, digest, 'requested'));
+});
+
+test('Finder shortcuts pin both stages and never grant approval or accept custom endpoints', async () => {
+  const { createHelloShortcuts, probeScript, prepareShortcuts, companionFiles } = await import('../../tools/local-coordination-pilot/hello-shortcuts.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const m4 = '/private/tmp/dosai-hello-operator.Abc12345';
+  const m1 = '/private/tmp/dosai-gemma-pilot.Abc12345';
+  const pin = 'a'.repeat(64);
+  const { link, reviewer, manifest } = createHelloShortcuts(process.cwd(), m4, m1, pin);
+  const probe = probeScript(m1, manifest, pin);
+  const directory = mkdtempSync(join(tmpdir(), 'hello-shortcut-test-'));
+  try {
+    const out = join(directory, 'export');
+    const prepared = prepareShortcuts(process.cwd(), out, m4, m1, pin);
+    assert.equal(prepared.manifest, manifest);
+    assert.equal(readFileSync(join(out, 'DOSAI-Link.command'), 'utf8'), link);
+    assert.equal(readFileSync(join(out, 'DOSAI-Reviewer.command'), 'utf8'), reviewer);
+    assert.throws(() => prepareShortcuts(process.cwd(), out, m4, m1, pin), /EEXIST/);
+    if (process.platform === 'darwin') {
+      const hashes = spawnSync('/usr/bin/shasum', ['-a', '256', ...companionFiles]);
+      assert.equal(hashes.status, 0);
+      const { createHash } = await import('node:crypto');
+      assert.equal(createHash('sha256').update(hashes.stdout).digest('hex'), manifest);
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+  for (const text of [link, reviewer, probe]) {
+    if (process.platform === 'darwin') assert.equal(spawnSync('/bin/zsh', ['-fn'], { input: text }).status, 0);
+    assert.ok(text.includes(manifest));
+  }
+  assert.match(link, /codex-heavy.*--arm-hello/);
+  assert.match(reviewer, /codex-heavy.*--one-native-approved-hello-relay/);
+  assert.match(reviewer, /SSH_CONNECTION/);
+  assert.doesNotMatch(link + probe, /--one-native-approved|osascript/);
+  assert.match(probe, /freepct >= 70/);
+  assert.match(mailboxArguments(m1, 'tracked').at(-1), / --tracked-hello-mailbox /);
+  for (const bad of [m1 + ';id', m1 + '/..', m1 + '\n', '/tmp/x']) {
+    assert.throws(() => createHelloShortcuts(process.cwd(), m4, bad, pin));
+    assert.throws(() => probeScript(bad, pin, pin));
+  }
+  assert.throws(() => probeScript(m1, pin, 'untrusted'));
+});
+
+test('Stop interrupts a silent tracked handshake without waiting on the SSH timeout', { timeout: 3000 }, async t => {
+  const { root, decisions } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  const id = store.arm();
+  decisions.push(accept);
+  await api.pairM1();
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const handshake = assert.rejects(serveHello(root, input, output, async () => true, id));
+  await delay(150);
+  await api.stopM1();
+  await handshake;
+  assert.equal(input.destroyed, true);
+  assert.equal(output.readableLength, 0);
+  assert.equal((await api.getM1()).pairing, 'stopped');
+});
+
+test('tracked progress rejects malformed frames and retains incomplete frames until complete', async () => {
+  const { channel } = await import('../../tools/local-coordination-pilot/gemma-dashboard-relay.mjs');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const peer = channel(input, output);
+  const digest = 'a'.repeat(64);
+  try {
+    input.write('@' + digest + ' deliv');
+    assert.equal(peer.takeProgress(), undefined);
+    input.write('ered\n@' + digest + ' requested\n@' + digest + ' approve-anything\n');
+    assert.deepEqual(peer.takeProgress(), { digest, step: 'delivered' });
+    assert.deepEqual(peer.takeProgress(), { digest, step: 'requested' });
+    assert.throws(() => peer.takeProgress());
+  } finally { peer.close(); }
+});

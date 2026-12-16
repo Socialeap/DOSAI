@@ -5,6 +5,7 @@ import { openJournal } from '../tagged-handoff/relay-journal.mjs';
 import { assignmentFor, check, summary, validateAssignment, validateReceipt } from './m1-contract.mjs';
 
 const fresh = (until, span) => Number.isSafeInteger(until) && until > Date.now() && until <= Date.now() + span;
+const progressField = progress => progress === undefined ? {} : { progress };
 const pending = status => ['queued', 'waiting'].includes(status);
 
 // Separate from rehearsal history. An operator offer cannot replace a saved review.
@@ -24,9 +25,13 @@ export function openM1Store(root) {
     const entry = reviews.read();
     const { state, revision } = entry;
     if (!revision && state === null) return entry;
-    const { assignment, status, expires, receipt } = state;
+    const { assignment, status, expires, receipt, progress } = state;
+    if (progress !== undefined) {
+      check(['transferring', 'delivered', 'requested', 'approved', 'denied', 'failed', 'approved-held'].includes(progress));
+      if (status === 'complete') check(progress === 'approved');
+    }
     validateAssignment(assignment);
-    check(isDeepStrictEqual(state, { assignment, status, expires, receipt }));
+    check(isDeepStrictEqual(state, { assignment, status, expires, receipt, ...progressField(progress) }));
     check(['queued', 'waiting', 'held', 'stopped', 'complete'].includes(status));
     check(pending(status) ? Number.isSafeInteger(expires) : expires === null);
     if (status === 'complete') validateReceipt(assignment, receipt);
@@ -34,15 +39,60 @@ export function openM1Store(root) {
     return entry;
   }
   function save({ revision, state }, status, expires = null, receipt = null) {
-    reviews.append(revision, { assignment: state.assignment, status, expires, receipt });
+    reviews.append(revision, { assignment: state.assignment, status, expires, receipt, ...progressField(state.progress) });
   }
-  function offer() {
+  // Only the foreground operator can arm a fresh invitation. The renderer
+  // receives no path, address, nonce or command. CAS fences stale decisions.
+  function connection() {
+    const { state } = links.read();
+    if (!state) return {};
+    const { id, expires, phase = 'paired' } = state;
+    check(typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
+    if (phase === 'paired') {
+      const { revision, tracked } = state;
+      check(Number.isSafeInteger(revision) && revision >= 0 && (tracked === undefined || typeof tracked === 'boolean'));
+      check(isDeepStrictEqual(state, { id, expires, revision, ...(tracked === undefined ? {} : { tracked }) }));
+    } else check(isDeepStrictEqual(state, { id, expires, phase }));
+    check(['armed', 'connecting', 'paired', 'unreachable', 'memory', 'unavailable', 'stopped'].includes(phase));
+    if (!['armed', 'connecting', 'paired'].includes(phase)) {
+      check(expires === null);
+      return { pairing: phase };
+    }
+    if (!fresh(expires, phase === 'connecting' ? 30_000 : 120_000)) return { pairing: 'expired' };
+    return { pairing: phase, pairExpires: expires, invite: id };
+  }
+  function arm() {
+    const current = read();
+    const prev = links.read();
+    check(!connection().invite && !pending(current.state?.status) && current.state?.status !== 'held');
+    const id = randomUUID();
+    links.append(prev.revision, { id, phase: 'armed', expires: Date.now() + 120_000 });
+    return id;
+  }
+  function request(id) {
+    const { revision, state } = links.read();
+    check(state?.id === id && state.phase === 'armed' && fresh(state.expires, 120_000));
+    links.append(revision, { id, phase: 'connecting', expires: Date.now() + 30_000 });
+  }
+  function disconnect(id, phase) {
+    check(['unreachable', 'memory', 'unavailable', 'stopped'].includes(phase));
+    for (let i = 0; i < 3; i++) {
+      const { revision, state } = links.read();
+      if (!id || state?.id !== id || !state.expires) return;
+      if (phase === 'unreachable' && state.expires <= Date.now()) return;
+      try { return links.append(revision, { id, phase, expires: null }); }
+      catch (e) { if (e.message !== 'STALE_CHECKPOINT') throw e; }
+    }
+    throw new Error('Pairing stop unconfirmed.');
+  }
+  function offer(invite) {
     const { revision, state } = read();
     check(!pending(state?.status) && state?.status !== 'held');
     const prev = links.read();
-    check(!fresh(prev.state?.expires, 120_000));
-    const id = randomUUID();
-    const link = { id, expires: Date.now() + 120_000, revision };
+    if (invite) check(prev.state?.phase === 'connecting' && prev.state.id === invite && fresh(prev.state.expires, 30_000));
+    else check(!fresh(prev.state?.expires, 120_000));
+    const id = invite ?? randomUUID();
+    const link = { id, expires: Date.now() + 120_000, revision, tracked: Boolean(invite) };
     const saved = links.append(prev.revision, link);
     return { ...link, close() {
       if (links.read().revision === saved.revision) links.append(saved.revision, null);
@@ -51,6 +101,8 @@ export function openM1Store(root) {
   function proposal() {
     const { revision, state } = read();
     const link = links.read().state;
+    const connectionState = connection();
+    check(connectionState.pairing === 'paired' && connectionState.invite === link?.id);
     check(!pending(state?.status) && state?.status !== 'held' &&
       link?.revision === revision && fresh(link.expires, 120_000));
     return { revision, assignment: assignmentFor(link.id) };
@@ -85,6 +137,7 @@ export function openM1Store(root) {
       links.read().state?.id === link.id && fresh(state.expires, 30_000));
     if (pulses.read().state?.id !== state.assignment.assignmentSha256) return null;
     check(alive(state));
+    if (link.tracked) entry.state.progress = 'transferring';
     save(entry, 'waiting', Date.now() + 300_000);
     return state.assignment;
   }
@@ -93,8 +146,20 @@ export function openM1Store(root) {
     check(entry.state?.status === 'waiting' && entry.state.assignment.linkId === link.id && alive(entry.state));
     return entry;
   }
+  function progress(link, digest, next) {
+    const entry = waiting(link);
+    const state = entry.state;
+    check(link.tracked && state.assignment.assignmentSha256 === digest);
+    const transitions = { transferring: ['delivered'], delivered: ['requested', 'failed'],
+      requested: ['approved', 'denied', 'failed'], approved: ['failed'] };
+    check(transitions[state.progress]?.includes(next));
+    // Never erase the last positive approval on a subsequent worker failure.
+    state.progress = next === 'failed' && state.progress === 'approved' ? 'approved-held' : next;
+    save(entry, 'waiting', state.expires);
+  }
   function accept(link, value) {
     const entry = waiting(link);
+    check(link.tracked ? entry.state.progress === 'approved' : entry.state.progress === undefined);
     const receipt = validateReceipt(entry.state.assignment, value);
     check(alive(entry.state));
     save(entry, 'complete', null, receipt);
@@ -118,34 +183,57 @@ export function openM1Store(root) {
     const { status, receipt, assignment } = state;
     return {
       status: pending(status) && !alive(state) ? 'held' : status, linkId: assignment.linkId,
-      assignmentId: assignment.assignmentId, digest: assignment.assignmentSha256,
+      assignmentId: assignment.assignmentId, digest: assignment.assignmentSha256, ...progressField(state.progress),
       ...(receipt && { reportStatus: receipt.report.status, findings: receipt.report.examples.length,
         recommendation: summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
     };
   }
-  return { offer, proposal, queue, pulse, claim, waiting, accept, snapshot,
+  return { arm, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, snapshot,
     hold: id => fence(id, 'held'), stop: id => fence(id, 'stopped'),
     close() { reviews.close(); links.close(); pulses.close(); } };
 }
 
-export function openM1Dashboard(root, approve) {
+export function openM1Dashboard(root, approve, confirmPair) {
   const store = openM1Store(root);
-  let approval, beat, owned, displayed;
+  let approval, beat, owned, displayed, pairing, shownInvite;
   function getM1() {
     const { linkId, ...view } = store.snapshot();
     displayed = linkId;
-    return view;
+    const { invite, ...connection } = store.connection();
+    shownInvite = invite;
+    if (connection.pairing === 'paired' && invite === linkId) return view;
+    return { ...view, ...connection };
+  }
+  async function pairM1() {
+    check(!approval);
+    const { invite, pairing: phase } = store.connection();
+    check(phase === 'armed' && invite);
+    shownInvite = invite;
+    const controller = new AbortController();
+    approval = controller;
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+      const confirmed = await confirmPair(signal);
+      signal.throwIfAborted();
+      if (confirmed === true) {
+        store.request(invite);
+        pairing = invite;
+      }
+      return getM1();
+    } finally { approval = undefined; }
   }
   function interrupt() {
     approval?.abort();
     clearInterval(beat);
-    if (owned) store.hold(owned);
-    owned = undefined;
+    try { if (owned) store.hold(owned); }
+    finally { store.disconnect(pairing, 'stopped'); }
+    pairing = owned = undefined;
   }
   async function sendM1() {
     check(!approval);
     const proposed = store.proposal();
     const { assignment } = proposed;
+    shownInvite = assignment.linkId;
     const controller = new AbortController();
     approval = controller;
     try {
@@ -169,11 +257,13 @@ export function openM1Dashboard(root, approve) {
     approval?.abort();
     const id = owned ?? displayed;
     if (id) store.stop(id);
+    store.disconnect(shownInvite ?? pairing, 'stopped');
+    pairing = undefined;
     clearInterval(beat);
     owned = undefined;
     return getM1();
   }
-  return { getM1, sendM1, stopM1, interrupt, close() {
+  return { getM1, pairM1, sendM1, stopM1, interrupt, close() {
     try { interrupt(); } finally { store.close(); }
   } };
 }

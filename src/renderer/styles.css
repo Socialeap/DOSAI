@@ -126,6 +126,22 @@ button:disabled { cursor: default; }
 .hello-m1 { border-color: #456478; background: #192429; }
 .hello-m1 .hello-kicker, .hello-m1 .hello-status strong { color: #abd8ee; }
 .hello-m1 .hello-status, .hello-m1 details { margin-top: 12px; }
+.m1-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  padding: 0;
+  margin: 16px 0 0;
+  gap: 8px;
+}
+.m1-steps li {
+  border-top: 3px solid #465c65;
+  padding-top: 8px;
+  font-size: 13px;
+  color: #becdd4;
+}
+.m1-steps .confirmed { border-color: var(--accent); color: var(--accent); }
+.hello-m1 .actions { flex-wrap: wrap; }
 .hello-m1 details { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .hello-path { list-style: none; padding: 0; margin: 20px 0 16px; display: flex; gap: 44px; }
 .hello-path li {

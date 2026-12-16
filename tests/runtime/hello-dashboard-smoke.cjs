@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const phases = ['complete', 'restore-and-stop', 'restore-stopped'];
+const phases = ['complete', 'restore-and-stop', 'restore-stopped', 'm1-report', 'm1-stop', 'm1-restore'];
 if (!process.versions.electron) {
   assert.equal(process.platform, 'darwin');
   assert.equal(process.versions.node, '24.18.0');
@@ -43,7 +43,9 @@ if (!process.versions.electron) {
   app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
   const approvals = [];
   dialog.showMessageBox = async (_parent, options) => {
-    assert.equal(options.title, 'DOSAI · Hello! offline review');
+    if (phase.startsWith('m1-')) {
+      assert.ok(['DOSAI · Pair M1', 'DOSAI · Hello! M1 transfer'].includes(options.title));
+    } else assert.equal(options.title, 'DOSAI · Hello! offline review');
     assert.equal(options.defaultId, 0);
     assert.equal(options.cancelId, 0);
     approvals.push(options.buttons[1]);
@@ -83,6 +85,67 @@ if (!process.versions.electron) {
     app.focus({ steal: true });
     win.show();
     win.focus();
+    if (phase.startsWith('m1-')) {
+      // The unpackaged test process is the inert operator. No network or worker.
+      const { openM1Store } = await import('../../src/main/hello-review/m1-store.mjs');
+      const { parseModelReply } = await import('../../src/main/hello-review/m1-contract.mjs');
+      const m1 = 'document.querySelector(".hello-m1")';
+      async function see(needle) {
+        for (let i = 0; i < 100; i++) {
+          if ((await read(m1 + '?.textContent'))?.includes(needle)) return;
+          await delay(50);
+        }
+        assert.fail('Missing dashboard state ' + needle);
+      }
+      async function press(label) {
+        assert.ok(win.isFocused());
+        await read('[...' + m1 + '.querySelectorAll("button")].find(b => !b.disabled && b.innerText === ' +
+          JSON.stringify(label) + ').click()');
+      }
+      if (phase === 'm1-restore') {
+        await see('Intake stopped');
+        assert.deepEqual(approvals, []);
+        assert.ok(await read(m1 + '.scrollWidth <= ' + m1 + '.clientWidth'));
+        return;
+      }
+      if (phase === 'm1-stop') await see('M1 report saved');
+      else await see('Double-click DOSAI-Link');
+      const store = openM1Store(join(dir, 'hello-m1'));
+      try {
+        const id = store.arm();
+        await see('M4 ready');
+        await press('Pair M1');
+        await see('Checking M1 identity');
+        const link = store.offer(id);
+        await see('M1 connected');
+        await press('Send Hello! to M1');
+        await see('Transfer approved');
+        const assignment = store.claim(link);
+        link.close();
+        const { assignmentSha256, assignmentId, planSha256 } = assignment;
+        store.progress(link, assignmentSha256, 'delivered');
+        await see('Double-click DOSAI-Reviewer');
+        store.progress(link, assignmentSha256, 'requested');
+        await see('Approval requested');
+        await see(assignmentSha256);
+        store.progress(link, assignmentSha256, 'approved');
+        await see('M1 approved · Waiting');
+        const bytes = Buffer.from('{"status":"findings","examples":[{"label":"AAA","limit":2}]}');
+        const receipt = { assignmentId, assignmentSha256, planSha256, report: parseModelReply(assignment, bytes),
+          status: 'COMPLETED', modelLaunchAttempted: true, workerIO: { stdoutBytes: bytes.length, stderrBytes: 0 } };
+        if (phase === 'm1-report') {
+          store.accept(link, receipt);
+          await see('M1 report saved');
+          await see('stay within the limit');
+        } else {
+          await press('Stop M1 review');
+          await see('Intake stopped');
+          assert.throws(() => store.accept(link, receipt));
+        }
+        assert.deepEqual(approvals, ['Pair M1', 'Send to M1']);
+      } finally { store.close(); }
+      return;
+    }
     const stopped = 'Stopped · Report saved';
     const ready = 'Recommendation saved';
     const previous = await waitFor(phase === 'complete' ? 'Ready to rehearse' :

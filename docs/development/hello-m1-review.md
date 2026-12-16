@@ -1,80 +1,97 @@
 # Hello! button-label review on the M1
 
-**Hold for owner approval.** This is a supervised, single-request pilot. The
-blue **Gemma 4 on M1** panel is separate from **Start rehearsal** and the
-older first-or-zero exercise. Only the fixed Hello! sample is eligible.
-The Mac running DOSAI shows a rule-based summary of validated examples.
-The summary is not an independent lead review. No repository, credentials,
-Gmail, live ledger, external provider or paid fallback is involved.
+This is a supervised pilot for one sanitized exercise. The **Gemma 4 on M1**
+panel tracks the two Macs. **Start rehearsal** uses only scripted local roles.
+DOSAI checks proposed examples and summarizes them with local rules. It has
+no authority to edit Hello!, use a provider, contact Gmail or the live ledger,
+or retry an attempt.
 
-## Operator sequence
+## Using the prepared shortcuts
 
-1. Verify the reviewed app and matching sources on both Macs. Follow the
-   [existing M1 staging and identity checks](m1-local-gemma-review-preflight.md)
-   using a fresh private directory for this pairing. Include the Hello! worker,
-   contract and task sources. Set `stage` to that same absolute M1 path in
-   both terminals. The M4 checkout must have pinned Node 24.18.0 on PATH.
-   Verify the pinned host and dedicated SSH key, private profile, source hashes,
-   model and runner pins. Stop on drift or an unverified prior worker exit.
-2. On M1, check the Hello! plan without opening an approval or running inference.
+Wait for the operator to verify the build and prepare a fresh pair of Finder
+shortcuts. The shortcuts open foreground Terminal windows to retain the
+local desktop, TTY and workload checks. No command entry is needed.
+Keep those windows open until the attempt ends.
 
-   ```sh
-   "$HOME/.local/bin/codex-heavy" "$stage/node-24.18.0" \
-     "$stage/source/tools/local-coordination-pilot/run-local-gemma-review.mjs" \
-     --hello-probe-only "$stage/llama-b13171-bin-macos-arm64.tar.gz"
-   ```
+1. On the M4, open DOSAI from the Dock and double-click **DOSAI-Link**.
+   If **M4 ready** does not appear, stop. Check the local gate and shortcut.
+   An idle dashboard cannot distinguish an unopened helper from a blocked one.
+2. Within two minutes click **Pair M1** and confirm the connection. Wait
+   for **M1 connected**. If memory, identity, reachability or staging checks
+   fail, stop before sending. The memory threshold is 70% with kernel level 1.
+3. Within the new two-minute window click **Send Hello! to M1** and
+   confirm **Send to M1** for the fixed sample. Wait for **Delivered**.
+   A transfer approval alone does not prove delivery.
+4. On the local M1 desktop, double-click **DOSAI-Reviewer** promptly. The
+   five-minute relay window starts at claim. Match the entire **Approval
+   fingerprint** on the M4 to the **Approval SHA-256** in the M1 dialog.
+   Deny any mismatch. Only the M1 owner can choose **Approve one review**
+   within 60 seconds. The request allows 128 generated tokens, 512 reply
+   bytes, 60 seconds, zero incremental external charges and no model tools,
+   network or file writes.
+5. Wait for **M1 report saved**. Check the finding count and summary after
+   reopening DOSAI. A clean or incomplete response needs human review.
 
-   Require zero requests and all three checks true. The plan digest is
-   `2e7866fe1b41be7b7ddf1d2754e90649464033d3604d9d01ed594c1339e9db92`.
-   Inference requires at least 70% free-memory estimate and kernel level 1.
-3. After authorization for the supervised trial, open the reviewed Dock app.
-   Start a one-use pairing from the M4 local Terminal in the matching checkout.
+## Stop and recovery
 
-   ```sh
-   node tools/local-coordination-pilot/pair-gemma-dashboard.mjs --hello "$stage"
-   ```
+Use **Stop M1 review** to close intake and end the heartbeat. The M1
+supervisor watches the link and cancels its own child. Use Control-C in
+the original M1 window if needed. Verify actual worker exit separately.
+A stopped intake does not prove exit. Never reuse an unresolved stage.
 
-   Within 120 seconds select **Send Hello! to M1**. Confirm the native
-   transfer dialog only for this sample. Cancel leaves the prior review intact.
-   The dashboard cannot launch SSH or approve inference. The relay claims
-   one assignment and waits up to five minutes. It sends only fixed contract
-   identifiers and digests. The M1 reconstructs the prompt locally.
-4. Once **Sent** appears, the owner may open the separate M1 approval from
-   Terminal on the local M1 desktop. Never run this command over SSH.
+Missing acknowledgments, denial, a timeout and an ambiguous disconnect
+never authorize a retry. Check the last confirmed milestone, the private
+M1 receipt and worker exit before preparing a new stage and approvals.
+An approval request indicates the supervisor requested the dialog. It
+does not attest actual presentation or an owner decision. Older receipts
+do not acquire approval evidence retroactively.
 
-   ```sh
-   "$HOME/.local/bin/codex-heavy" "$stage/node-24.18.0" \
-     "$stage/source/tools/local-coordination-pilot/run-local-gemma-review.mjs" \
-     --one-native-approved-hello-relay "$stage/llama-b13171-bin-macos-arm64.tar.gz"
-   ```
+## Operator preparation
 
-   Match the entire M1 approval digest against **Approval fingerprint** on
-   the M4. Deny if anything differs. Only the M1 native approval permits
-   one local request, up to 128 generated tokens, 60 seconds, 512 reply bytes
-   and zero incremental external charges. No retry after a denial or failure.
-5. Check the report after clean SSH closure and again after relaunch. Only
-   validated counterexamples for the exact claim can produce regression
-   recommendations. Clean and incomplete responses require follow-up.
+Keep the existing [M1 staging and identity checks](m1-local-gemma-review-preflight.md).
+Use the same reviewed Git tree on both Macs. Verify the signed installed
+app and ASAR hash, dedicated SSH identity, pinned host key, local logins,
+private DOSAI profile, installed workload gates and previous worker exit.
 
-## Stop and evidence
+- Prepare two private, owner-only directories. Use the prefixes
+  `/private/tmp/dosai-hello-operator.` on M4 and
+  `/private/tmp/dosai-gemma-pilot.` on M1, each followed by eight random
+  alphanumeric characters. Put the pinned arm64 `node-24.18.0` and a
+  clean `source/` tree containing the exact `companionFiles` list from
+  `tools/local-coordination-pilot/hello-shortcuts.mjs` in each. Include the
+  pinned model and runner archive only on M1. Never copy secrets.
+- Under the local gate on the M1 use the existing runner's
+  `--hello-probe-only` mode. Require zero requests, valid model layout,
+  containment and native dialog checks, and the reviewed plan digest
+  `2e7866fe1b41be7b7ddf1d2754e90649464033d3604d9d01ed594c1339e9db92`.
+  This plan digest is distinct from the per-assignment approval fingerprint.
+- Use pinned Node to run `tools/local-coordination-pilot/hello-shortcuts.mjs`
+  from the reviewed checkout with four positional arguments in order.
+  Supply a new private output folder, M4 operator path, M1 stage path and
+  reviewed ASAR SHA-256. This emits two files without executing them.
+  Verify the manifest and each shortcut hash. Place `DOSAI-Link.command`
+  in the operator directory and `DOSAI-Reviewer.command` in the M1 stage,
+  mode 0500. Present Finder aliases to these exact files. Do not install
+  services, weaken Gatekeeper, or change credentials.
+- Only the foreground operator can arm a fresh invitation. Electron can
+  request a single connection after a focused native decision. It cannot
+  spawn SSH or a worker, choose the endpoint or approve inference. The
+  operator checks the M1 over SSH before opening the isolated mailbox.
+  The tracked v2 channel rejects a v1 greeting. The old manual v1 route
+  remains separate for compatibility.
+- Local private SQLite journals retain review state and pairing diagnostics.
+  No schema migration is needed. The local account and prepared sources are
+  trusted. Status frames are bounded, ordered and bound to the assignment
+  digest. They are observational. Only a validated matching receipt after
+  clean transport closure can complete the review. No hardware attestation
+  or independent lead review is claimed.
 
-**Stop M1 review** closes local intake, interrupts the relay and ends
-heartbeats. The M1 supervisor watches the link and cancels its own child.
-Loss of dashboard ownership or ambiguous transport leaves a hold. No work
-restarts automatically. Verify the matching M1 receipt and process exit
-independently before any new stage. Missing evidence or STOP_UNCONFIRMED
-means worker exit remains unknown. Use Control-C in the original M1 Terminal
-if needed. Never reuse an old stage or delete unresolved evidence.
+## Offline verification
 
-The signed local app, operator and stage are trusted. Local SQLite journals
-and SSH do not independently attest model execution by a same-user process.
-The `hello-m1` directory holds reviews, one-use offers and owner liveness
-in separate private SQLite files. No existing journal migration is required.
-
-Offline tests exercise the real IPC and mailbox logic using simulated decisions
-and a fake completion. Use pinned Node on Apple silicon.
-
-```sh
-"$HOME/.local/bin/codex-heavy" node --test --test-concurrency=1 \
-  tests/review/hello-review-ipc.test.mjs tests/review/offline-review-roundtrip.test.mjs
-```
+Use Node 24.18.0 and the shared workload gate for each phase. Run the
+review tests, Gemma preflight fixtures, renderer authority and ownership
+tests with Node test concurrency 1. Type-check main, preload and renderer
+then build each bundle sequentially. Run `tests/runtime/hello-dashboard-smoke.cjs`
+under a fresh gate. The unpackaged harness uses disposable profiles, scripted
+decisions and inert responses. Physical pairing, signed packaged QA, live
+approval, inference and physical cancellation remain separate checks.
