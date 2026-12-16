@@ -10,15 +10,9 @@ export async function awaitDashboardPair(profile, probe, connect) {
   const store = openM1Store(join(profile, 'hello-m1'));
   let id;
   try {
-    id = store.arm();
-    const deadline = performance.now() + 120_000;
-    for (;;) {
-      const { invite, pairing } = store.connection();
-      check(invite === id && performance.now() < deadline);
-      if (pairing === 'connecting') break;
-      check(pairing === 'armed');
-      await delay(200);
-    }
+    id = store.arm('standby');
+    // Idle time is local only. A stopped or expired helper cannot renew an old link.
+    while (store.maintainStandby(id)) await delay(500);
     const outcome = await probe();
     const current = store.connection();
     check(current.invite === id && current.pairing === 'connecting');

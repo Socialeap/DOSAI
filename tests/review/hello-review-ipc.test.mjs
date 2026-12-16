@@ -384,6 +384,79 @@ test('an invitation is one-use, focused, deny by default and never restored as c
   await assert.rejects(api.pairM1());
 });
 
+test('standby spans the old deadline without a probe, countdown or consent', async t => {
+  const { root, decisions, dialogs } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const id = store.arm('standby');
+  for (let i = 0; i < 12; i++) {
+    now += 16_000;
+    assert.equal(store.maintainStandby(id), true);
+    const view = await api.getM1();
+    assert.equal(view.pairing, 'standby');
+    assert.equal(view.pairExpires, undefined);
+    assert.equal(view.invite, undefined);
+  }
+  assert.equal(dialogs.length, 0);
+  assert.throws(() => store.offer(id));
+  await assert.rejects(api.sendM1());
+  assert.equal((await api.pairM1()).pairing, 'standby'); // native Cancel
+  const late = Promise.withResolvers();
+  decisions.push(() => late.promise);
+  const click = api.pairM1();
+  await delay(0);
+  await assert.rejects(api.pairM1());
+  now += 16_000;
+  assert.equal(store.maintainStandby(id), true);
+  late.resolve(accept());
+  assert.equal((await click).pairExpires, now + 30_000);
+  assert.equal(store.maintainStandby(id), false);
+  const link = store.offer(id);
+  assert.equal((await api.getM1()).pairExpires, now + 120_000);
+  now += 120_000;
+  await assert.rejects(api.sendM1());
+  link.close();
+});
+
+test('expired standby rejects late consent, renewal and replacement-link replay', async t => {
+  const { root, decisions } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const id = store.arm('standby');
+  const late = Promise.withResolvers();
+  decisions.push(() => late.promise);
+  const click = api.pairM1();
+  await delay(0);
+  now += 30_000;
+  assert.equal((await api.getM1()).pairing, 'expired');
+  assert.throws(() => store.maintainStandby(id));
+  const next = store.arm('standby');
+  late.resolve(accept());
+  await assert.rejects(click);
+  assert.equal(store.connection().invite, next);
+  assert.equal((await api.getM1()).pairing, 'standby');
+  await api.stopM1();
+  assert.throws(() => store.maintainStandby(next));
+  await assert.rejects(api.pairM1());
+});
+
+test('Stop while the operator is idle never probes or opens a mailbox', async t => {
+  const { root } = launch(t);
+  const { awaitDashboardPair } = await import('../../tools/local-coordination-pilot/hello-pairing.mjs');
+  const actions = [];
+  const run = awaitDashboardPair(root, async () => actions.push('probe'), () => actions.push('connect'));
+  const closed = assert.rejects(run);
+  await waitFor(async () => (await api.getM1()).pairing === 'standby');
+  await api.stopM1();
+  await closed;
+  assert.deepEqual(actions, []);
+  assert.equal((await api.getM1()).pairing, 'stopped');
+});
+
 for (const reason of ['memory', 'unreachable', 'unavailable', 'stop-during-probe']) {
   test('dashboard preflight never opens a mailbox on ' + reason, async t => {
     const { root, decisions } = launch(t);
@@ -393,7 +466,7 @@ for (const reason of ['memory', 'unreachable', 'unavailable', 'stop-during-probe
       if (reason === 'stop-during-probe') { await api.stopM1(); return 'ready'; }
       return reason;
     }, () => { calls++; });
-    await waitFor(async () => (await api.getM1()).pairing === 'armed');
+    await waitFor(async () => (await api.getM1()).pairing === 'standby');
     decisions.push(accept);
     assert.equal((await api.pairM1()).pairing, 'connecting');
     await assert.rejects(run);
@@ -420,7 +493,7 @@ for (const scenario of ['success', 'deny', 'stop', 'no-approval', 'failure', 'af
     });
     const settled = Promise.allSettled([operator]);
     try {
-      await waitFor(async () => (await api.getM1()).pairing === 'armed');
+      await waitFor(async () => (await api.getM1()).pairing === 'standby');
       decisions.push(accept);
       await api.pairM1();
       await waitFor(async () => (await api.getM1()).pairing === 'paired');

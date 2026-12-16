@@ -32,7 +32,7 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
         if (!ready() || signal.aborted) return false;
         const { response } = await dialog.showMessageBox(owner, {
           type: 'question', title: 'DOSAI · Pair M1', message: 'Connect to the prepared M1 for one Hello! review?',
-          detail: 'Check the pinned Mac and memory. Sending and running the review each require separate approval.',
+          detail: 'Confirm within 60 seconds to check the pinned Mac and memory. Sending and running the review each require separate approval.',
           buttons: ['Cancel', 'Pair M1'], defaultId: 0, cancelId: 0, noLink: true, signal,
         });
         return response === 1 && ready() && !signal.aborted;

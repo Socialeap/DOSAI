@@ -16,21 +16,31 @@ Keep those windows open until the attempt ends.
 1. On the M4, open DOSAI from the Dock and double-click **DOSAI-Link**.
    If **M4 ready** does not appear, stop. Check the local gate and shortcut.
    An idle dashboard cannot distinguish an unopened helper from a blocked one.
-2. Within two minutes click **Pair M1** and confirm the connection. Wait
-   for **M1 connected**. If memory, identity, reachability or staging checks
-   fail, stop before sending. The memory threshold is 70% with kernel level 1.
+2. Choose **Connect M1** when ready. There is no countdown while the
+   current DOSAI-Link is waiting. Confirm **Pair M1** within 60 seconds in
+   the local dialog. Cancel leaves the helper waiting. Wait for **M1 connected**.
+   If memory, identity, reachability or staging checks fail, stop before
+   sending. The memory threshold is 70% with kernel level 1.
 3. Within the new two-minute window click **Send Hello! to M1** and
    confirm **Send to M1** for the fixed sample. Wait for **Delivered**.
    A transfer approval alone does not prove delivery.
-4. On the local M1 desktop, double-click **DOSAI-Reviewer** promptly. The
+4. **For a no-inference rehearsal, stop here.** Verify **Delivered** while
+   **M1 approved** and **Report saved** remain unchecked. Choose **Stop M1
+   review** and verify the M1 relay ended. Leave DOSAI-Reviewer closed.
+5. Only for a separately authorized model review, on the local M1 desktop, double-click **DOSAI-Reviewer** promptly. The
    five-minute relay window starts at claim. Match the entire **Approval
    fingerprint** on the M4 to the **Approval SHA-256** in the M1 dialog.
    Deny any mismatch. Only the M1 owner can choose **Approve one review**
    within 60 seconds. The request allows 128 generated tokens, 512 reply
    bytes, 60 seconds, zero incremental external charges and no model tools,
    network or file writes.
-5. Wait for **M1 report saved**. Check the finding count and summary after
+6. Wait for **M1 report saved**. Check the finding count and summary after
    reopening DOSAI. A clean or incomplete response needs human review.
+
+The foreground helper holds the shared M4 workload gate until it exits.
+Use **Stop M1 review** to end standby if you need the Mac for another job.
+A closed or stalled helper loses readiness within 30 seconds. Prepare a
+fresh link after expiry. Never reuse an old launcher.
 
 ## Stop and recovery
 
@@ -73,6 +83,11 @@ private DOSAI profile, installed workload gates and previous worker exit.
   in the operator directory and `DOSAI-Reviewer.command` in the M1 stage,
   mode 0500. Present Finder aliases to these exact files. Do not install
   services, weaken Gatekeeper, or change credentials.
+- In standby the foreground operator refreshes only its own local readiness
+  every 15 seconds. It cannot revive an expired link or renew a decision.
+  There is no SSH probe during standby. The 30-second connection deadline
+  starts after native confirmation. A successful handshake starts a separate
+  two-minute transfer window. Older timed invitations retain their deadline.
 - Only the foreground operator can arm a fresh invitation. Electron can
   request a single connection after a focused native decision. It cannot
   spawn SSH or a worker, choose the endpoint or approve inference. The
