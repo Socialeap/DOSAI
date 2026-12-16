@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serveDashboard, serveMailbox } from '../../tools/local-coordination-pilot/gemma-dashboard-relay.mjs';
 import { mailboxArguments } from '../../tools/local-coordination-pilot/pair-gemma-dashboard.mjs';
 import { validateGemmaAssignment as validateWorkerAssignment } from '../../tools/local-coordination-pilot/gemma-assignment-sync.mjs';
-import { requireRelayActive } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
+import { requireRelayActive, superviseGemmaExit, watchGemmaRelay } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,7 @@ import { createGemmaAssignmentStore } from '../../src/main/review/gemma-assignme
 import { createGemmaFixtureStore } from '../../src/main/review/gemma-fixture-store.ts';
 import { createReviewResultStore } from '../../src/main/review/result-store.ts';
 import { createReviewSummary } from '../../src/renderer/review-summary.ts';
-import { createBoundedGemmaReview, gemmaPlanSha256 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
+import { createBoundedGemmaReview, gemmaFailureSummary, gemmaPlanSha256 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 import { writeFixtureReportPair } from '../fixtures/review/offline-report-pair.mjs';
 import { browserWindows, confirmation, fileSelection, renderer } from './review-electron-fixture.mjs';
 
@@ -378,6 +379,61 @@ test('Stop closes the paired mailbox and fences an otherwise valid late receipt'
   await assert.rejects(requireRelayActive(stage, assignment.assignmentSha256));
   reply(assignment);
   assert.deepEqual(await review.getGemmaAssignment(), stopped);
+});
+
+test('dashboard Stop ends a running inert child, rejects late intake and survives reopen', mac, async t => {
+  const { root, stage, assignments, pair, send, reply, review } = await m1Pair(t);
+  const assignment = await send();
+  const { linkId } = await assignments.get();
+  let child;
+  let confirmed = false;
+  const worker = createBoundedGemmaReview({
+    assignment,
+    observeWorker: () => ({ available: true, externalCostCents: 0 }),
+    confirm: async () => assignment.assignmentSha256, // fixture only
+    async complete({ signal }) {
+      const operation = promisify(execFile)('/bin/sleep', ['12'], {
+        timeout: 8000, killSignal: 'SIGKILL', env: {},
+      });
+      child = operation.child;
+      const exitConfirmed = superviseGemmaExit(child, signal);
+      try {
+        await operation;
+        assert.fail('The inert worker outlived the relay');
+      } catch (error) {
+        confirmed = await exitConfirmed;
+        throw error;
+      }
+    },
+  });
+  const unwatch = watchGemmaRelay(() => requireRelayActive(stage, assignment.assignmentSha256), worker.stop);
+  const outcome = worker.run().catch(error => error);
+  try {
+    await until(() => child?.pid > 0);
+    assert.equal(child.exitCode, null);
+    assert.equal(child.signalCode, null);
+    const stopped = await review.stopGemmaAssignment(assignment.assignmentSha256);
+    const error = await outcome;
+    assert.equal(gemmaFailureSummary(error, true, confirmed).reason, 'STOP_WORKER_EXIT_CONFIRMED');
+    assert.equal(child.signalCode, 'SIGKILL');
+    assert.equal((await pair)[1].status, 'rejected');
+    reply(assignment);
+    await assert.rejects(assignments.accept(linkId, readFileSync(join(stage, 'result.json'))));
+    assignments.close();
+    const reopened = createGemmaAssignmentStore(root);
+    try {
+      assert.equal(stopped.status, 'stopped');
+      assert.equal(stopped.receipt, null);
+      assert.deepEqual(await reopened.get(), stopped);
+      await assert.rejects(reopened.claim(linkId));
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    unwatch();
+    worker.stop();
+    await outcome;
+  }
 });
 
 test('a foreign receipt or renderer loss puts a sent assignment on hold without replay', mac, async t => {

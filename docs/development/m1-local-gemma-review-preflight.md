@@ -222,12 +222,21 @@ does not attest a model or authenticate a local process running as the user.
 6. DOSAI saves one exact matching receipt after clean transport closure and
    displays the finding automatically. Reopen to check its assignment ID.
    **Stop Gemma assignment** closes intake and ends heartbeats. The M1
-   observes closure or a stale heartbeat (five seconds) and requests local
-   cancellation. Verify process exit on the M1 separately. Use Control-C
-   there if necessary. A hold, loss of contact or uncertain exit never
+   observes closure, a stale heartbeat or a stalled heartbeat read (five
+   seconds) and requests local cancellation. Check the M1 stage's local
+   `result.json` for the matching assignment digest. Under `HELD_OR_STOPPED`,
+   `failure.reason` can be `STOP_WORKER_EXIT_CONFIRMED` only after the
+   supervisor signals its own no-fork worker and observes both exit and
+   stream closure by SIGKILL within three seconds. This is local evidence.
+   The dashboard confirms only closed intake. Treat `STOP_UNCONFIRMED`,
+   absent evidence or a mismatched digest as requiring an independent
+   M1 check. Use Control-C in the original M1 terminal if necessary.
+   A hold, loss of contact or uncertain exit never
    authorizes retry. Stop any pending intake before a new stage and approval.
 
 Offline regression coverage uses disposable profiles, simulated consent and
-synthetic receipts. Run `tests/review/offline-review-roundtrip.test.mjs`
+synthetic receipts. The active cancellation case uses an inert sleep
+process with the launcher’s supervisor and a disposable SQLite journal.
+Run `tests/review/offline-review-roundtrip.test.mjs`
 under the workload gate on Apple silicon with pinned Node and `--test`.
 Passing those tests does not qualify SSH, native consent or inference.

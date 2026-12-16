@@ -113,9 +113,12 @@ export function readGemmaFixtureOutcome(bytes) {
   return outcome;
 }
 
-export function gemmaFailureSummary(error, modelLaunchAttempted) {
+export function gemmaFailureSummary(error, modelLaunchAttempted, workerExitConfirmed = false) {
   if (error instanceof GemmaReplyError) return { reason: error.reason };
   if (error?.name === 'AbortError') {
+    if (modelLaunchAttempted === true && workerExitConfirmed === true) {
+      return { reason: 'STOP_WORKER_EXIT_CONFIRMED' };
+    }
     return { reason: modelLaunchAttempted === false ? 'CANCELLED_BEFORE_LAUNCH' : 'STOP_UNCONFIRMED' };
   }
   if (error?.name === 'TimeoutError') return { reason: 'TIMED_OUT' };

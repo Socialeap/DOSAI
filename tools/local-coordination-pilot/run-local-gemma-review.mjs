@@ -136,6 +136,69 @@ export async function requireRelayActive(stage, digest) {
   }
 }
 
+// execFile's signal abort may send SIGTERM regardless of its timeout killSignal.
+// Keep the timeout as a backstop. Only signal the owned, no-fork child.
+export function superviseGemmaExit(child, signal) {
+  return new Promise(resolve => {
+    let sent = false;
+    let exited = false;
+    let deadline;
+    function finish(confirmed) {
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', abort);
+      child.off('exit', onExit);
+      child.off('close', onClose);
+      resolve(confirmed);
+    }
+    function abort() {
+      try {
+        sent = child.exitCode === null && child.signalCode === null && child.kill('SIGKILL');
+      } catch {
+        return finish(false);
+      }
+      if (!sent) return finish(false);
+      deadline = setTimeout(finish, 3000, false);
+    }
+    function onExit(code, reason) {
+      exited = sent && code === null && reason === 'SIGKILL';
+      signal.removeEventListener('abort', abort);
+    }
+    function onClose(code, reason) {
+      finish(exited && code === null && reason === 'SIGKILL');
+    }
+    child.once('exit', onExit);
+    child.once('close', onClose);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export function watchGemmaRelay(checkLink, stop) {
+  let closed = false;
+  let timer = setTimeout(poll, 250);
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+  }
+  function lost() {
+    if (closed) return;
+    close();
+    stop();
+  }
+  async function poll() {
+    // A stuck heartbeat read must also fail closed. Never queue more reads.
+    timer = setTimeout(lost, 5000);
+    try {
+      await checkLink();
+    } catch {
+      return lost();
+    }
+    clearTimeout(timer);
+    if (!closed) timer = setTimeout(poll, 250);
+  }
+  return close;
+}
+
 async function run() {
   const [mode, archive, ...extra] = process.argv.slice(2);
   const linked = mode === '--one-native-approved-relay';
@@ -198,7 +261,7 @@ async function run() {
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  const monitor = linked ? setInterval(() => { void checkLink().catch(stop); }, 250) : undefined;
+  const unwatch = linked ? watchGemmaRelay(checkLink, stop) : undefined;
   try {
     await mkdir(empty, { mode: 0o700 });
     await mkdir(temp, { mode: 0o700 });
@@ -272,6 +335,7 @@ async function run() {
     }
     cancelled.signal.throwIfAborted();
     let modelLaunchAttempted = false;
+    let workerExitConfirmed = false;
     let workerIO;
     review = createBoundedGemmaReview({
       assignment,
@@ -300,15 +364,18 @@ async function run() {
         request.signal.throwIfAborted();
         modelLaunchAttempted = true;
         let reply;
+        const operation = exec('/usr/bin/sandbox-exec', [
+          '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
+          '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
+          '--json-schema', request.schema,
+        ], {
+          ...options, encoding: 'buffer', timeout: plan.timeoutMs, killSignal: 'SIGKILL',
+        });
+        const exitConfirmed = superviseGemmaExit(operation.child, request.signal);
         try {
-          reply = await exec('/usr/bin/sandbox-exec', [
-            '-f', profile, runner, '-m', model, '-f', prompt, ...plan.arguments,
-            '--ctx-size', String(plan.contextTokens), '--predict', String(plan.maxOutputTokens),
-            '--json-schema', request.schema,
-          ], {
-            ...options, encoding: 'buffer', timeout: plan.timeoutMs, killSignal: 'SIGKILL', signal: request.signal,
-          });
+          reply = await operation;
         } catch (error) {
+          workerExitConfirmed = await exitConfirmed;
           workerIO = outputSizes(error);
           throw error;
         }
@@ -324,7 +391,7 @@ async function run() {
     } catch (error) {
       const held = {
         status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted,
-        failure: gemmaFailureSummary(error, modelLaunchAttempted), workerIO,
+        failure: gemmaFailureSummary(error, modelLaunchAttempted, workerExitConfirmed), workerIO,
         ...(assignment && { assignmentId: assignment.assignmentId, assignmentSha256: assignment.assignmentSha256 }),
       };
       await writeFile(receipt, JSON.stringify(held) + '\n', { flag: 'wx', mode: 0o600 });
@@ -339,7 +406,7 @@ async function run() {
     }
     console.log(JSON.stringify(result));
   } finally {
-    clearInterval(monitor);
+    unwatch?.();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
     await rm(root, { recursive: true, force: true });

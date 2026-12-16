@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, rm, symlink } from 'node:fs/promises';
 import test from 'node:test';
@@ -7,11 +8,53 @@ import {
   createBoundedGemmaReview, gemmaFailureSummary, gemmaFixturePrompt, gemmaLayoutFailure, gemmaPlanSha256, gemmaReplySchema,
   gemmaReviewPlan, readGemmaFixtureOutcome, requireGemmaMemory,
 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
-import { requireGemmaStage, stripGemmaCliTrailer } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
+import { requireGemmaStage, stripGemmaCliTrailer, superviseGemmaExit, watchGemmaRelay } from '../../tools/local-coordination-pilot/run-local-gemma-review.mjs';
 
 const expected = Buffer.from('{"finding":"MISSING_EMPTY_INPUT_TEST"}');
 const observeWorker = () => ({ available: true, externalCostCents: 0 });
 const sha = value => createHash('sha256').update(value).digest('hex');
+
+test('abort alone, pre-abort exit, inconsistent signals or a missing close cannot confirm Stop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const scenario of ['no-exit', 'early', 'different', 'no-close', 'normal', 'failed']) {
+    const child = new EventEmitter();
+    child.exitCode = child.signalCode = null;
+    let attempts = 0;
+    child.kill = signal => {
+      attempts++;
+      return signal === 'SIGKILL' && scenario !== 'failed';
+    };
+    const controller = new AbortController();
+    const result = superviseGemmaExit(child, controller.signal);
+    if (scenario !== 'early') controller.abort();
+    if (scenario !== 'no-exit') child.emit('exit', null, scenario === 'normal' ? null : 'SIGKILL');
+    controller.abort();
+    assert.equal(attempts, scenario === 'early' ? 0 : 1);
+    if (scenario !== 'no-close') child.emit('close', null, scenario === 'different' ? 'SIGTERM' : 'SIGKILL');
+    t.mock.timers.tick(3001);
+    assert.equal(await result, false, scenario);
+    assert.equal(child.listenerCount('close'), 0);
+  }
+  assert.equal(gemmaFailureSummary({ name: 'AbortError' }, false, true).reason, 'CANCELLED_BEFORE_LAUNCH');
+  assert.equal(gemmaFailureSummary({ name: 'TimeoutError' }, true, true).reason, 'TIMED_OUT');
+});
+
+test('a stalled heartbeat cancels once and a late read cannot restart the monitor', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  let checks = 0;
+  let stops = 0;
+  const close = watchGemmaRelay(() => { checks++; return pending.promise; }, () => stops++);
+  t.mock.timers.tick(250);
+  t.mock.timers.tick(5000);
+  assert.equal(stops, 1);
+  pending.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(6000);
+  assert.equal(checks, 1);
+  assert.equal(stops, 1);
+  close();
+});
 
 test('the standalone text-only model identity is bound into the approval digest', () => {
   assert.equal(gemmaReviewPlan.version, 3);
