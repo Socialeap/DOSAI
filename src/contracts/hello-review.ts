@@ -11,7 +11,20 @@ export interface HelloReviewView {
   readonly needsFollowUp: boolean;
 }
 
+export interface M1HelloView {
+  readonly status: 'idle' | 'queued' | 'waiting' | 'held' | 'stopped' | 'complete';
+  readonly assignmentId?: string;
+  readonly digest?: string;
+  readonly reportSha256?: string;
+  readonly reportStatus?: 'clean' | 'findings' | 'incomplete';
+  readonly findings?: number;
+  readonly recommendation?: string;
+}
+
 export interface HelloReviewBridge {
+  getM1(): Promise<M1HelloView>;
+  sendM1(): Promise<M1HelloView>;
+  stopM1(): Promise<M1HelloView>;
   getSnapshot(): Promise<HelloReviewView>;
   start(): Promise<HelloReviewView>;
   stop(): Promise<HelloReviewView>;

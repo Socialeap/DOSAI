@@ -333,7 +333,7 @@ export async function runP1PackagedRuntimeAudit() {
 
       return {
         bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'helloReview,review,runtime,taggedHandoff' &&
-          Object.keys(window.dosai.helloReview).sort().join(',') === 'getSnapshot,start,stop' &&
+          Object.keys(window.dosai.helloReview).sort().join(',') === 'getM1,getSnapshot,sendM1,start,stop,stopM1' &&
           Object.keys(window.dosai.review).sort().join(',') ===
             'getGemmaAssignment,getGemmaFixture,getSession,importGemmaAssignment,importGemmaFixture,importReports,issueGemmaAssignment,prepare,recordReport,requestApproval,sendGemmaAssignment,stop,stopGemmaAssignment' &&
           Object.keys(window.dosai.taggedHandoff).sort().join(',') === 'getSnapshot,resume,start,stop',

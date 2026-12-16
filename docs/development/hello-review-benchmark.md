@@ -54,6 +54,12 @@ simulated dialog responses. Verify actual native dialogs and signing separately.
 "$HOME/.local/bin/codex-heavy" node tests/runtime/hello-dashboard-smoke.cjs
 ```
 
+## Optional M1 reviewer
+
+The separate [M1 handoff](hello-m1-review.md) uses its own plan and consent.
+It cannot supply a scripted rehearsal result or replace an independent lead.
+Neither the deterministic summary nor a successful handshake counts as a timed trial.
+
 ## Offline lead review
 
 Run from the DOSAI checkout with Node 24.18.0 on PATH.

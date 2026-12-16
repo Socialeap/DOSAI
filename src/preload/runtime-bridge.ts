@@ -10,6 +10,9 @@ export function createRuntimeBridge(): DosaiBridge {
       getSnapshot: noArgumentChannel(HELLO_REVIEW_IPC.getSnapshot),
       start: noArgumentChannel(HELLO_REVIEW_IPC.start),
       stop: noArgumentChannel(HELLO_REVIEW_IPC.stop),
+      getM1: noArgumentChannel(HELLO_REVIEW_IPC.getM1),
+      sendM1: noArgumentChannel(HELLO_REVIEW_IPC.sendM1),
+      stopM1: noArgumentChannel(HELLO_REVIEW_IPC.stopM1),
     }),
     taggedHandoff: Object.freeze({
       getSnapshot: noArgumentChannel(TAGGED_HANDOFF_IPC.getSnapshot),

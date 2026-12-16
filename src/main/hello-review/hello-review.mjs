@@ -38,7 +38,7 @@ export function helloReviewRequest(assignment, signal) {
 
 // Check each proposed counterexample against the bounded, restated behavior.
 // No imported or submitted code is evaluated.
-function assertion(example) {
+export function assertion(example) {
   const { label, limit } = example ?? {};
   requireValid(isDeepStrictEqual(example, { label, limit }) &&
     typeof label === 'string' && /^[A*]{1,32}$/.test(label) &&

@@ -18,7 +18,6 @@ const exec = promisify(execFile);
 const asset = 'llama-b13171-bin-macos-arm64.tar.gz';
 const assetBytes = 17_281_988;
 const swift = fileURLToPath(new URL('./gemma-review-approval.swift', import.meta.url));
-const plan = gemmaReviewPlan;
 const noNetwork = '(version 1) (allow default) (deny network*)';
 // b13171 writes a space, the end-of-generation marker, and its final two newlines.
 const completionTrailer = Buffer.from(' [end of text]\n\n\n');
@@ -201,9 +200,11 @@ export function watchGemmaRelay(checkLink, stop) {
 
 async function run() {
   const [mode, archive, ...extra] = process.argv.slice(2);
-  const linked = mode === '--one-native-approved-relay';
+  const hello = mode === '--hello-probe-only' || mode === '--one-native-approved-hello-relay';
+  const probe = mode === '--probe-only' || mode === '--hello-probe-only';
+  const linked = mode === '--one-native-approved-relay' || mode === '--one-native-approved-hello-relay';
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
-      !['--probe-only', '--one-native-approved-review', '--one-native-approved-assignment', '--one-native-approved-relay'].includes(mode) ||
+      (!hello && !['--probe-only', '--one-native-approved-review', '--one-native-approved-assignment', '--one-native-approved-relay'].includes(mode)) ||
       extra.length !== 0 ||
       !archive || !isAbsolute(archive) || basename(archive) !== asset) {
     throw new Error('Use pinned Node on the M1 with an explicit mode and the pinned runner archive.');
@@ -213,7 +214,10 @@ async function run() {
   }
   const stage = dirname(archive);
   await requireGemmaStage(stage);
-  if (mode !== '--probe-only') {
+  const reviewer = hello ? await import('./hello-m1-worker.mjs') : null;
+  const plan = reviewer?.plan ?? gemmaReviewPlan;
+  const digest = reviewer?.digest ?? gemmaPlanSha256;
+  if (!probe) {
     const consoleUser = (await exec('/usr/bin/stat', ['-f', '%Su', '/dev/console'])).stdout.trim();
     if (!process.stdin.isTTY || !process.stdout.isTTY || Boolean(process.env.SSH_CONNECTION) ||
         Boolean(process.env.SSH_TTY) || consoleUser !== userInfo().username) {
@@ -222,13 +226,13 @@ async function run() {
     await memoryReady('before preflight');
   }
   const assignment = linked || mode === '--one-native-approved-assignment'
-    ? validateGemmaAssignment(parseStrictJsonBytes(await readLocalReviewFile(
+    ? (reviewer?.validateAssignment ?? validateGemmaAssignment)(parseStrictJsonBytes(await readLocalReviewFile(
       join(stage, linked ? 'relay-assignment.json' : 'assignment.json'), '.json')))
     : undefined;
-  if (assignment && assignment.planSha256 !== gemmaPlanSha256) {
+  if (assignment && assignment.planSha256 !== digest) {
     throw new Error('The Gemma assignment uses a different execution plan.');
   }
-  const approvalSha256 = assignment?.assignmentSha256 ?? gemmaPlanSha256;
+  const approvalSha256 = assignment?.assignmentSha256 ?? digest;
   const checkLink = () => linked ? requireRelayActive(stage, approvalSha256) : Promise.resolve();
   await checkLink();
 
@@ -309,16 +313,16 @@ async function run() {
     await exec(sandbox, ['-p', noNetwork, approval, '--validate-only', approvalSha256], options);
     // Parsing device options can enumerate backends even when --version exits before model load.
     const version = await exec(sandbox, [
-      '-f', profile, runner, ...plan.arguments, '--json-schema', gemmaReplySchema, '--version',
+      '-f', profile, runner, ...plan.arguments, '--json-schema', reviewer?.schema ?? gemmaReplySchema, '--version',
     ], {
       ...options, timeout: 20_000,
     }).catch(() => { throw new Error('The Gemma runner version probe did not finish successfully.'); });
     if (!(version.stdout + version.stderr).includes('build 13171, commit 88405c1af')) {
       throw new Error('Unexpected standalone runner version.');
     }
-    if (mode === '--probe-only') {
+    if (probe) {
       console.log(JSON.stringify({
-        status: 'GEMMA_PROBE_ONLY', planSha256: gemmaPlanSha256, modelRequests: 0,
+        status: 'GEMMA_PROBE_ONLY', planSha256: digest, modelRequests: 0,
         nativeDialogValidated: true, containmentCanariesPassed: true, modelLayoutValidated: true,
       }));
       return;
@@ -337,7 +341,7 @@ async function run() {
     let modelLaunchAttempted = false;
     let workerExitConfirmed = false;
     let workerIO;
-    review = createBoundedGemmaReview({
+    review = (reviewer?.createHelloWorker ?? createBoundedGemmaReview)({
       assignment,
       // This supervisor is on the worker itself. Only its pinned sandboxed
       // executable is reachable. The final file and memory gates still apply.
@@ -348,7 +352,7 @@ async function run() {
       async confirm(_plan, planSha256, signal) {
         await checkLink();
         signal.throwIfAborted();
-        const reply = await exec(sandbox, ['-p', noNetwork, approval, '--approve', planSha256], {
+        const reply = await exec(sandbox, ['-p', noNetwork, approval, hello ? '--approve-hello' : '--approve', planSha256], {
           ...options, signal, timeout: plan.approvalWindowMs, killSignal: 'SIGKILL',
         });
         return reply.stdout.trim();
@@ -390,7 +394,7 @@ async function run() {
       result = { status: 'COMPLETED', modelLaunchAttempted, ...completed, workerIO };
     } catch (error) {
       const held = {
-        status: 'HELD_OR_STOPPED', planSha256: gemmaPlanSha256, modelLaunchAttempted,
+        status: 'HELD_OR_STOPPED', planSha256: digest, modelLaunchAttempted,
         failure: gemmaFailureSummary(error, modelLaunchAttempted, workerExitConfirmed), workerIO,
         ...(assignment && { assignmentId: assignment.assignmentId, assignmentSha256: assignment.assignmentSha256 }),
       };
