@@ -3,10 +3,11 @@ import { join } from 'node:path';
 
 import { HELLO_REVIEW_IPC } from '../../contracts/ipc.ts';
 import { openHelloDashboard } from '../hello-review/dashboard.mjs';
+import { openM1Dashboard } from '../hello-review/m1-store.mjs';
 import { isTrustedIpcSender } from '../security/application-policy.ts';
 
 export function registerHelloReviewIpc(isPackaged: boolean, userData: string): void {
-  type Controller = ReturnType<typeof openHelloDashboard>;
+  type Controller = ReturnType<typeof openHelloDashboard> & Pick<ReturnType<typeof openM1Dashboard>, 'getM1' | 'sendM1' | 'stopM1'>;
   let current: { owner: BrowserWindow; controller: Controller } | undefined;
 
   function forWindow(owner: BrowserWindow): Controller {
@@ -15,7 +16,22 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
       return current.controller;
     }
     const ready = () => !owner.isDestroyed() && owner.isFocused() && owner.isVisible();
-    const controller = openHelloDashboard(join(userData, 'hello-offline'), async (role, assignment, digest, signal) => {
+    let paired: ReturnType<typeof openM1Dashboard> | undefined;
+    function reviewer() {
+      paired ??= openM1Dashboard(join(userData, 'hello-m1'), async (assignment, digest, signal) => {
+        if (signal.aborted || !ready()) return null;
+        const { response } = await dialog.showMessageBox(owner, {
+          type: 'question', title: 'DOSAI · Hello! M1 transfer',
+          message: 'Send one Hello! button-label assignment to the paired M1?',
+          detail: 'Fixed sample only. No repository or account access. The M1 requires separate local approval before inference. Maximum external cost $0.\n\nAssignment ' +
+            assignment + '\nApproval SHA-256 ' + digest,
+          buttons: ['Cancel', 'Send to M1'], defaultId: 0, cancelId: 0, noLink: true, signal,
+        });
+        return response === 1 && ready() && !signal.aborted ? digest : null;
+      });
+      return paired;
+    }
+    const offline = openHelloDashboard(join(userData, 'hello-offline'), async (role, assignment, digest, signal) => {
       if (signal.aborted || !ready()) return null;
       const lead = role === 'lead';
       const { response } = await dialog.showMessageBox(owner, {
@@ -28,8 +44,11 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
       });
       return response === 1 && !signal.aborted && ready() ? digest : null;
     });
+    const controller = { ...offline, getM1: () => reviewer().getM1(), sendM1: () => reviewer().sendM1(),
+      stopM1: () => reviewer().stopM1() };
     current = { owner, controller };
     const interrupt = () => {
+      try { paired?.interrupt(); } catch { /* A lost owner pulse also closes the relay. */ }
       try { controller.stop(); } catch { /* Stop aborts first. Never retry a failed write. */ }
     };
     owner.webContents.on('render-process-gone', interrupt);
@@ -38,6 +57,7 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
     });
     owner.once('closed', () => {
       current = undefined;
+      try { paired?.close(); } catch { /* Never replay on close. */ }
       void controller.close().catch(() => {});
     });
     return controller;
@@ -53,7 +73,7 @@ export function registerHelloReviewIpc(isPackaged: boolean, userData: string): v
         isMainFrame: frame !== null && frame === event.sender.mainFrame,
         ownerWebContentsId: owner.webContents.id, senderWebContentsId: event.sender.id,
       }, isPackaged)) throw new Error('Rejected untrusted Hello review request.');
-      if (command === 'start' && (!owner.isFocused() || !owner.isVisible())) {
+      if ((command === 'start' || command === 'sendM1') && (!owner.isFocused() || !owner.isVisible())) {
         throw new Error('Focus DOSAI to start a review.');
       }
       try {

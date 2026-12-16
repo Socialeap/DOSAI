@@ -88,6 +88,8 @@ if (!process.versions.electron) {
     const previous = await waitFor(phase === 'complete' ? 'Ready to rehearse' :
       phase === 'restore-and-stop' ? ready : stopped);
     assert.match(previous, /No model calls/);
+    assert.match(await read('document.querySelector(".hello-m1").innerText'), /Send Hello! to M1/);
+    assert.equal(await read('window.dosai.helloReview.getM1().then(view => view.status)'), 'idle');
     assert.deepEqual(approvals, []);
     assert.ok(await read(panel + '.scrollWidth <= ' + panel + '.clientWidth'));
     if (phase !== 'complete') assert.match(previous, /2 findings/);

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { serveDashboard } from './gemma-dashboard-relay.mjs';
 
-export function mailboxArguments(stage) {
+export function mailboxArguments(stage, hello = false) {
   if (typeof stage !== 'string' || !/^\/private\/tmp\/dosai-gemma-pilot\.[a-zA-Z0-9]{8}$/.test(stage)) {
     throw new Error('A fresh private M1 stage is required.');
   }
@@ -21,17 +21,20 @@ export function mailboxArguments(stage) {
     '-i', join(homedir(), '.ssh/id_ed25519_codex_m1'), 'macmini',
     'test "$(/usr/sbin/sysctl -n hw.model)" = Macmini9,1 && cd ' + stage +
     ' && exec /usr/bin/env -i HOME=' + stage + ' PATH=/usr/bin:/bin /usr/bin/sandbox-exec -p \'' +
-    profile + '\' ' + stage + '/node-24.18.0 ' + mailbox + ' --mailbox ' + stage,
+    profile + '\' ' + stage + '/node-24.18.0 ' + mailbox + (hello ? ' --hello-mailbox ' : ' --mailbox ') + stage,
   ];
 }
 
 async function pair() {
-  const [stage, ...extra] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const hello = args[0] === '--hello';
+  const [stage, ...extra] = hello ? args.slice(1) : args;
   if (process.versions.node !== '24.18.0' || process.platform !== 'darwin' || process.arch !== 'arm64' ||
       extra.length || !process.stdin.isTTY || !process.stdout.isTTY || process.env.SSH_CONNECTION ||
       process.env.SSH_TTY || process.env.NODE_OPTIONS) throw new Error('Local operator required.');
   const profile = join(homedir(), 'Library/Application Support/DOSAI');
-  const child = spawn('/usr/bin/ssh', mailboxArguments(stage), {
+  const serve = hello ? (await import('./hello-m1-relay.mjs')).serveHello : serveDashboard;
+  const child = spawn('/usr/bin/ssh', mailboxArguments(stage, hello), {
     env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'ignore'], timeout: 435_000, killSignal: 'SIGKILL',
   });
   const closed = new Promise(resolve => {
@@ -39,8 +42,8 @@ async function pair() {
     child.once('close', code => resolve(code === 0));
   });
   try {
-    await serveDashboard(profile, child.stdout, child.stdin, () => closed);
-    console.log('One matching synthetic receipt saved.');
+    await serve(profile, child.stdout, child.stdin, () => closed);
+    console.log(hello ? 'One matching Hello! reviewer report saved.' : 'One matching synthetic receipt saved.');
   } finally {
     if (child.exitCode === null) child.kill();
     await closed;

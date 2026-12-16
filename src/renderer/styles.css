@@ -123,6 +123,10 @@ button:disabled { cursor: default; }
 .hello-kicker { margin: 0 0 6px; color: var(--accent); font-weight: 600; font-size: 12px; }
 .hello-panel h2 { font-size: 22px; letter-spacing: -.025em; margin: 0; }
 .hello-panel .actions { margin: 0; }
+.hello-m1 { border-color: #456478; background: #192429; }
+.hello-m1 .hello-kicker, .hello-m1 .hello-status strong { color: #abd8ee; }
+.hello-m1 .hello-status, .hello-m1 details { margin-top: 12px; }
+.hello-m1 details { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .hello-path { list-style: none; padding: 0; margin: 20px 0 16px; display: flex; gap: 44px; }
 .hello-path li {
   position: relative;

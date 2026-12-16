@@ -3,7 +3,7 @@ import Darwin
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 guard arguments.count == 2,
-      arguments[0] == "--validate-only" || arguments[0] == "--approve",
+      ["--validate-only", "--approve", "--approve-hello"].contains(arguments[0]),
       arguments[1].utf8.count == 64,
       arguments[1].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
 else { exit(2) }
@@ -16,9 +16,13 @@ if arguments[0] == "--validate-only" {
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let alert = NSAlert()
-alert.messageText = "Approve one local Gemma review?"
+let hello = arguments[0] == "--approve-hello"
+alert.messageText = hello ? "Approve one Hello! review on this M1?" : "Approve one local Gemma review?"
+let scope = hello
+    ? "Run Gemma 4 once on the fixed Hello! button-label exercise. No repository, network, tools or model writes. Maximum external cost $0. Limit 128 generated tokens and 60 seconds. Return up to two examples to the paired dashboard."
+    : "The M1 will run Gemma 4 once against the synthetic first-or-zero coverage sample. The model process cannot use the network or write files. The maximum external cost is $0. The request is capped at 64 generated tokens and 60 seconds. It returns a synthetic coverage result."
 alert.informativeText = """
-The M1 will run Gemma 4 once against the synthetic first-or-zero coverage sample. The model process cannot use the network or write files. The maximum external cost is $0. The request is capped at 64 generated tokens and 60 seconds. It returns a synthetic coverage result.
+\(scope)
 
 Approval SHA-256
 \(arguments[1])
