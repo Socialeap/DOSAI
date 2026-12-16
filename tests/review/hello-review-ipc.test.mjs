@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -323,12 +324,19 @@ for (const scenario of ['success', 'stop', 'bad-exit', 'stop-at-eof']) {
         assert.equal(dashboard.status, 'fulfilled');
         assert.equal(saved.status, 'complete');
         assert.equal(saved.findings, 1);
+        assert.equal(saved.outcome, 'completed');
+        assert.match(saved.leadDeliveryId, /^[a-f0-9]{64}$/);
+        assert.equal(leadEntries(root).length, 1);
         assert.match(saved.recommendation, /stay within the limit/);
         assert.doesNotMatch(saved.recommendation, /preserve valid Unicode/);
       } else {
         assert.equal(dashboard.status, 'rejected');
         assert.equal(saved.status, scenario === 'bad-exit' ? 'held' : 'stopped');
         assert.equal(saved.recommendation, undefined);
+        assert.equal(saved.outcome, scenario === 'bad-exit' ? 'unknown' : 'stopped');
+        assert.equal(saved.leadDeliveryId, undefined);
+        assert.deepEqual(leadEntries(root), []);
+        assert.equal(dashboard.reason.code, scenario === 'bad-exit' ? undefined : 'HELLO_M1_INTAKE_STOPPED');
       }
       reopen();
       assert.deepEqual(await api.getM1(), saved);
@@ -526,8 +534,16 @@ for (const scenario of ['success', 'deny', 'stop', 'no-approval', 'failure', 'af
         writeFileSync(join(stage, 'result.json'), JSON.stringify(result) + '\n', { mode: 0o600 });
         writeFileSync(join(stage, 'relay-result-ready'), '', { mode: 0o600 });
       }
-      assert.equal((await settled)[0].status, scenario === 'success' ? 'fulfilled' : 'rejected');
+      const [relay] = await settled;
+      assert.equal(relay.status, scenario === 'success' ? 'fulfilled' : 'rejected');
+      if (scenario !== 'success') {
+        assert.equal(relay.reason.code, scenario === 'stop' ? 'HELLO_M1_INTAKE_STOPPED' : undefined);
+      }
       const saved = await api.getM1();
+      assert.equal(saved.outcome, {
+        success: 'completed', stop: 'stopped', deny: 'denied',
+      }[scenario] ?? 'unknown');
+      assert.equal(leadEntries(root).length, scenario === 'success' ? 1 : 0);
       assert.equal(saved.status, scenario === 'success' ? 'complete' : scenario === 'stop' ? 'stopped' : 'held');
       assert.equal(saved.progress, scenario === 'after-approval-failure' ? 'approved-held' : scenario === 'deny' ? 'denied' :
         ['success', 'stop'].includes(scenario) ? 'approved' : 'failed');
@@ -545,6 +561,99 @@ for (const scenario of ['success', 'deny', 'stop', 'no-approval', 'failure', 'af
     }
   });
 }
+
+function leadEntries(root) {
+  const path = join(root, 'hello-m1', 'lead-completions.sqlite');
+  if (!existsSync(path)) return [];
+  const db = new DatabaseSync(path, { readOnly: true, allowExtension: false, timeout: 150 });
+  try {
+    return db.prepare('SELECT snapshot FROM checkpoints ORDER BY revision').all()
+      .map(row => JSON.parse(row.snapshot));
+  } finally {
+    db.close();
+  }
+}
+
+function completedFixture(store) {
+  const link = store.offer();
+  store.queue(store.proposal());
+  const assignment = store.claim(link);
+  link.close();
+  const { assignmentId, assignmentSha256, planSha256 } = assignment;
+  const receipt = { status: 'COMPLETED', modelLaunchAttempted: true, planSha256, assignmentId, assignmentSha256,
+    workerIO: { stdoutBytes: reply.length, stderrBytes: 0 }, report: parseModelReply(assignment, reply) };
+  store.accept(link, receipt);
+  return { link, receipt };
+}
+
+test('the local lead recovers a pending completion after reopen and stores it once', async t => {
+  const { root, reopen, dialogs } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  assert.equal((await api.getM1()).status, 'idle');
+  const { link, receipt } = completedFixture(store);
+  assert.deepEqual(leadEntries(root), []);
+
+  reopen();
+  const restored = await api.getM1();
+  const id = createHash('sha256').update(JSON.stringify([
+    'hello-m1-lead-completion-v1', receipt.assignmentSha256, receipt.report.reportSha256,
+  ])).digest('hex');
+  assert.equal(restored.leadDeliveryId, id);
+  assert.equal(restored.outcome, 'completed');
+  assert.equal(restored.digest, receipt.assignmentSha256);
+  assert.equal(restored.reportSha256, receipt.report.reportSha256);
+  const [saved] = leadEntries(root);
+  assert.equal(saved.deliveryId, id);
+  assert.equal(saved.recipient, 'local-lead');
+  assert.equal(saved.assignmentSha256, restored.digest);
+  assert.equal(saved.recommendation, restored.recommendation);
+  assert.throws(() => store.accept(link, receipt));
+
+  const observed = await Promise.all([api.getM1(), api.getM1(), api.getM1()]);
+  assert.deepEqual(observed, [restored, restored, restored]);
+  reopen();
+  assert.deepEqual(await api.getM1(), restored);
+  assert.deepEqual(leadEntries(root), [saved]);
+  assert.deepEqual(dialogs, []);
+});
+
+test('a new assignment retains the preceding unobserved completion before queueing', async t => {
+  const { root, dialogs } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  const first = completedFixture(store);
+  assert.deepEqual(leadEntries(root), []);
+  const second = completedFixture(store);
+  const [savedFirst] = leadEntries(root);
+  assert.equal(savedFirst.assignmentSha256, first.receipt.assignmentSha256);
+  const next = await api.getM1();
+  const records = leadEntries(root);
+  assert.equal(records.length, 2);
+  assert.equal(records[1].assignmentSha256, second.receipt.assignmentSha256);
+  assert.notEqual(records[0].deliveryId, next.leadDeliveryId);
+  assert.deepEqual(dialogs, []);
+});
+
+test('a mismatched lead receipt fails closed before another assignment can be queued', async t => {
+  const { root } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  completedFixture(store);
+  await api.getM1();
+  const db = new DatabaseSync(join(root, 'hello-m1', 'lead-completions.sqlite'));
+  try {
+    const [saved] = leadEntries(root);
+    db.prepare('UPDATE checkpoints SET snapshot = ?').run(JSON.stringify({ ...saved, reportSha256: '0'.repeat(64) }));
+  } finally {
+    db.close();
+  }
+  await assert.rejects(api.getM1(), /No automatic retry/);
+  const link = store.offer();
+  assert.throws(() => store.queue(store.proposal()));
+  assert.equal(store.snapshot().status, 'complete');
+  link.close();
+});
 
 test('no early approval, wrong fingerprint, repeated delivery or progress after Stop', t => {
   const { root } = launch(t);

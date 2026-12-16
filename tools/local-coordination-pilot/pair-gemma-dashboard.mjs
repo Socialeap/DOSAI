@@ -78,8 +78,10 @@ async function connect(profile, stage, hello, invite) {
 }
 
 if (import.meta.main) {
-  try { await pair(); } catch {
-    console.error('M1 relay closed without confirmation. Check DOSAI before any new assignment. No automatic retry.');
+  try { await pair(); } catch (error) {
+    console.error(error?.code === 'HELLO_M1_INTAKE_STOPPED'
+      ? 'DOSAI intake stopped. Verify worker exit on the M1.'
+      : 'M1 relay closed without a verified result. Check DOSAI before any new assignment. No automatic retry.');
     process.exitCode = 1;
   }
 }

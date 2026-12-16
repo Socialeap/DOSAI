@@ -50,16 +50,15 @@ export function openJournal(file) {
       ) STRICT;
     `);
     const latest = db.prepare('SELECT revision, snapshot FROM checkpoints ORDER BY revision DESC LIMIT 1');
+    const atRevision = db.prepare('SELECT revision, snapshot FROM checkpoints WHERE revision = ?');
+    const decode = record => record && { revision: record.revision, state: JSON.parse(record.snapshot) };
     const append = db.prepare(`
       INSERT INTO checkpoints (revision, snapshot)
       SELECT ?, ? WHERE COALESCE((SELECT MAX(revision) FROM checkpoints), 0) = ?
     `);
     return Object.freeze({
-      read() {
-        const record = latest.get();
-        return record ? { revision: record.revision, state: JSON.parse(record.snapshot) }
-          : { revision: 0, state: null };
-      },
+      read: () => decode(latest.get()) ?? { revision: 0, state: null },
+      readAt: revision => decode(atRevision.get(revision)),
       append(previous, state) {
         const bytes = JSON.stringify(state);
         if (Buffer.byteLength(bytes) > MAX_STATE_BYTES) throw new Error('JOURNAL_LIMIT');

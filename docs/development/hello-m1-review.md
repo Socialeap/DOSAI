@@ -34,8 +34,10 @@ Keep those windows open until the attempt ends.
    within 60 seconds. The request allows 128 generated tokens, 512 reply
    bytes, 60 seconds, zero incremental external charges and no model tools,
    network or file writes.
-6. Wait for **M1 report saved**. Check the finding count and summary after
-   reopening DOSAI. A clean or incomplete response needs human review.
+6. Wait for **M1 report saved** and **Local lead received report**. Check the
+   finding count and summary after reopening DOSAI. The local lead uses a
+   fixed rule to summarize the validated report. It cannot call a model or
+   launch another task. A clean or incomplete response needs human review.
 
 The foreground helper holds the shared M4 workload gate until it exits.
 Use **Stop M1 review** to end standby if you need the Mac for another job.
@@ -47,7 +49,10 @@ fresh link after expiry. Never reuse an old launcher.
 Use **Stop M1 review** to close intake and end the heartbeat. The M1
 supervisor watches the link and cancels its own child. Use Control-C in
 the original M1 window if needed. Verify actual worker exit separately.
-A stopped intake does not prove exit. Never reuse an unresolved stage.
+**Intake stopped** means the M4 recorded Stop and rejects later reports.
+Verify M1 worker exit separately. **Outcome unknown** means the M4 never
+verified a result or a Stop for this assignment. Check both Macs before
+taking another action. Never reuse an unresolved stage.
 
 Missing acknowledgments, denial, a timeout and an ambiguous disconnect
 never authorize a retry. Check the last confirmed milestone, the private
@@ -95,11 +100,21 @@ private DOSAI profile, installed workload gates and previous worker exit.
   The tracked v2 channel rejects a v1 greeting. The old manual v1 route
   remains separate for compatibility.
 - Local private SQLite journals retain review state and pairing diagnostics.
-  No schema migration is needed. The local account and prepared sources are
-  trusted. Status frames are bounded, ordered and bound to the assignment
-  digest. They are observational. Only a validated matching receipt after
-  clean transport closure can complete the review. No hardware attestation
-  or independent lead review is claimed.
+  Status frames are bounded, ordered and bound to the assignment digest.
+  They are observations. Only a validated matching receipt after clean
+  transport closure can complete the review.
+- The fixed local lead reads that completion from the M4 journal and saves
+  one delivery receipt in `lead-completions.sqlite`. The receipt binds the
+  assignment, report digest and originating journal revision. Reopening
+  can finish a pending delivery or show the same saved delivery. It cannot
+  reopen the link, claim the assignment, or launch the model. Stop and
+  unknown outcomes create no lead completion. The prior receipt is saved
+  before another approved transfer can replace the current review.
+- Existing review journals and the M1 transport format stay compatible.
+  The private lead journal is created on first delivery. No hosted
+  migration or configuration is required. The local account and prepared
+  sources are trusted. No hardware attestation or independent lead model
+  review is claimed.
 
 ## Offline verification
 
