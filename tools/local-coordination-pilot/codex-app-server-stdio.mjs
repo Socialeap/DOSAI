@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { managedTurn, maxTurnBytes } from './managed-turn.mjs';
 import { gemmaLeadTurn } from './gemma-lead-turn.mjs';
+import { helloLeadTurn } from './hello-review.mjs';
 
 const provider = 'openai_chatgpt_plan';
 const maxFrameBytes = 32 * 1024;
@@ -25,17 +26,18 @@ function validId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
-function assertFixtureRequest(request, appServer, assignment) {
+function assertFixtureRequest(request, appServer, assignment, hello) {
   const schema = request?.params?.outputSchema;
   const field = schema?.required?.[0];
   if (request?.mode !== 'offline-fixture' || request.method !== 'turn/start' ||
       appServer?.app !== 'dosai-private-beta' || typeof appServer.model !== 'string' ||
-      !['assignment', 'received'].includes(field)) {
+      (!hello && !['assignment', 'received'].includes(field))) {
     throw new Error('Codex stdio fixture request rejected.');
   }
   const step = field === 'assignment' ? 'assign' : 'acknowledge';
   const id = schema?.properties?.received?.enum?.[0];
-  const turn = assignment === undefined ? managedTurn(step, id, 'carbon') : gemmaLeadTurn(assignment, step, id);
+  const turn = hello ? helloLeadTurn(assignment, hello.step, hello.report)
+    : assignment === undefined ? managedTurn(step, id, 'carbon') : gemmaLeadTurn(assignment, step, id);
   if (!isDeepStrictEqual(request.params, {
     model: appServer.model, serviceTierForTurn: 'default',
     input: [{ type: 'text', text: turn.prompt }], outputSchema: turn.schema,
@@ -167,9 +169,18 @@ async function runTurn(frames, write, request, appServer) {
 // Each fixture supplies a fresh pair of owned streams. The adapter sends no
 // credentials and owns no process, provider connection, or retry path.
 export function createCodexAppServerFixtureExchange(openChannel, assignment) {
+  return createExchange(openChannel, assignment);
+}
+
+// Regenerate the exact permitted prompt from supervisor state, never from RPC input.
+export function createHelloFixtureExchange(openChannel, assignment, step, report) {
+  return createExchange(openChannel, assignment, { step, report });
+}
+
+function createExchange(openChannel, assignment, hello) {
   if (typeof openChannel !== 'function') throw new Error('Codex fixture channel is required.');
   return async (request, { signal, appServer, checkBeforeTurn }) => {
-    assertFixtureRequest(request, appServer, assignment);
+    assertFixtureRequest(request, appServer, assignment, hello);
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(maxSessionMs)]);
     bounded.throwIfAborted();
     const { input, output } = openChannel();

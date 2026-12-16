@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseStrictJsonBytes } from '../../src/contracts/strict-json.ts';
 import { managedTurn, maxTurnBytes, readManagedReply } from './managed-turn.mjs';
 import { validateGemmaAssignment } from './gemma-assignment-sync.mjs';
-import { createCodexAppServerFixtureExchange } from './codex-app-server-stdio.mjs';
+import { createCodexAppServerFixtureExchange, createHelloFixtureExchange } from './codex-app-server-stdio.mjs';
+import { helloLeadTurn, validateHelloAssignment, validateRecommendation } from './hello-review.mjs';
 import { gemmaLeadTurn } from './gemma-lead-turn.mjs';
 
 const pin = Object.freeze({
@@ -87,8 +88,14 @@ export function createGemmaLeadFixture({ observe, openChannel }, assignment) {
   return createLead(observe, createCodexAppServerFixtureExchange(openChannel, bound), bound);
 }
 
-function createLead(observe, exchange, assignment) {
-  if (typeof observe !== 'function' || typeof exchange !== 'function') {
+export function createHelloLeadFixture({ observe, openChannel }, assignment) {
+  const bound = validateHelloAssignment(assignment);
+  if (typeof openChannel !== 'function') throw new Error('Missing Hello fixture channel.');
+  return createLead(observe, openChannel, bound, true);
+}
+
+function createLead(observe, port, assignment, hello = false) {
+  if (typeof observe !== 'function' || typeof port !== 'function') {
     throw new Error('Codex launcher requires offline fixture ports.');
   }
   const preflight = () => readPreflight(observe());
@@ -100,8 +107,10 @@ function createLead(observe, exchange, assignment) {
     async execute(step, finding, approved, { signal }) {
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(maxReplyMs)]);
       bounded.throwIfAborted();
-      if (step !== 'assign' && step !== 'acknowledge') throw new Error('Codex fixture turn rejected.');
-      const turn = assignment ? gemmaLeadTurn(assignment, step, finding) : managedTurn(step, finding, 'carbon');
+      if (step !== 'assign' && step !== (hello ? 'synthesize' : 'acknowledge')) throw new Error('Codex fixture turn rejected.');
+      const turn = hello ? helloLeadTurn(assignment, step, finding)
+        : assignment ? gemmaLeadTurn(assignment, step, finding) : managedTurn(step, finding, 'carbon');
+      const exchange = hello ? createHelloFixtureExchange(port, assignment, step, finding) : port;
 
       const request = Object.freeze({
         mode: 'offline-fixture',
@@ -142,7 +151,8 @@ function createLead(observe, exchange, assignment) {
         if (!exactKeys(output, ['status', 'reply']) || output.status !== 'completed') {
           throw new Error('Codex fixture did not complete.');
         }
-        return readManagedReply(turn, output.reply);
+        return hello && step === 'synthesize'
+          ? validateRecommendation(finding, output.reply) : readManagedReply(turn, output.reply);
       } finally {
         bounded.removeEventListener('abort', cancel);
       }

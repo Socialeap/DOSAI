@@ -1,8 +1,10 @@
 # Hello! review comparison • offline preparation
 
 Status is **HOLD for live use**. Prepared by an unclassified assistant.
-The [packet and scorer](../../tests/fixtures/coordination/hello-review-benchmark.mjs)
-are test fixtures. No client is connected and no source is executed.
+The [packet](../../tools/local-coordination-pilot/hello-review-task.mjs) is shared
+with the [offline scorer](../../tests/fixtures/coordination/hello-review-benchmark.mjs).
+The coordination fixture cannot read the rubric or measurements through its
+packet. No client is connected and no Hello! source is executed.
 
 ## Workload
 
@@ -18,6 +20,43 @@ with the same role assignments, prompts, model versions and settings. The lead
 delegates the review, then returns a recommendation evaluating the evidence.
 A digest acknowledgment alone is incomplete.
 
+## Offline lead review
+
+Run from the DOSAI checkout with Node 24.18.0 on PATH.
+
+```sh
+"$HOME/.local/bin/codex-heavy" node --test --test-concurrency=1 \
+  tests/coordination/codex-app-server-stdio.test.mjs \
+  tests/coordination/hello-review-benchmark.test.mjs
+```
+
+The [session](../../tools/local-coordination-pilot/codex-gemma-fixture.mjs)
+exposes `createHelloReviewFixture` to a trusted test host. It uses simulated
+consent, in-memory Codex App Server streams, an inert reviewer and disposable
+SQLite. It is separate from the Dock app and the M1 execution plan.
+
+1. Both roles must pass the existing offline cost and availability checks.
+   One approval binds the lead's two turns and one review. Reviewer approval
+   separately binds its assignment digest. The lead delegates once.
+2. The [review contract](../../tools/local-coordination-pilot/hello-review.mjs)
+   accepts a bounded report for that assignment. A star represents one emoji
+   and A represents a single ASCII letter. The supervisor checks proposed
+   counterexamples against the stated behavior before saving them. It rejects
+   duplicates, unsupported claims, extra fields and unscoped text.
+3. The lead receives the fixed task and validated report. It selects a
+   disposition and orders regression checks. Each reported issue must map
+   to exactly one supported check. DOSAI renders the saved choices as a
+   readable recommendation. A digest acknowledgment cannot complete this turn.
+4. Reopen reads the saved report and recommendation without dispatch. Stop
+   cancels pending fixture work and fences later replies. If synthesis fails,
+   retain the saved report on hold. No automatic resend is permitted.
+
+`complete` describes the exchange. A `request-review` recommendation sets
+`needsFollowUp` and must never count as a successfully resolved benchmark
+task. An incomplete report always requires follow-up, including when some
+examples were valid. A clean report means the reviewer supplied no findings.
+The validator cannot establish that every possible issue was found.
+
 ## Readiness
 
 - The current Codex lead in `included-codex-launcher.mjs` accepts offline
@@ -27,8 +66,9 @@ A digest acknowledgment alone is incomplete.
   usage, identity, bounded input, no tools, cancellation and a structured
   recommendation. Require verified zero incremental billing for each participant.
   Unknown exposure means hold. The separate Terra/Claude exception does not apply.
-- A new assignment and output contract must bind this packet and role to fresh
-  approvals. Never substitute the packet into the first-or-zero Gemma plan.
+- The offline assignment and output contract has no execution authority.
+  Qualify it separately with fresh approvals before any live work.
+  Never substitute the packet into the first-or-zero Gemma plan.
   Native M4 transfer consent does not authorize M1 inference. Keep all current
   workload, host, isolation and spending gates. No automated retries.
 - Before claiming active model cancellation, independently exercise Stop during
