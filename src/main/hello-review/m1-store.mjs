@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openJournal } from '../tagged-handoff/relay-journal.mjs';
@@ -10,11 +10,40 @@ const standbyMs = 30_000;
 const progressField = progress => progress === undefined ? {} : { progress };
 const pending = status => ['queued', 'waiting'].includes(status);
 
+function decodeReview(entry) {
+  const { state, revision } = entry;
+  if (!revision && state === null) return entry;
+  const { assignment, status, expires, receipt, progress } = state;
+  if (progress !== undefined) {
+    check(['transferring', 'delivered', 'requested', 'approved', 'denied', 'failed', 'approved-held'].includes(progress));
+    if (status === 'complete') check(progress === 'approved');
+  }
+  validateAssignment(assignment);
+  check(isDeepStrictEqual(state, { assignment, status, expires, receipt, ...progressField(progress) }));
+  check(['queued', 'waiting', 'held', 'stopped', 'complete'].includes(status));
+  check(pending(status) ? Number.isSafeInteger(expires) : expires === null);
+  if (status === 'complete') validateReceipt(assignment, receipt);
+  else check(receipt === null);
+  return entry;
+}
+
+function leadCompletion({ revision, state }) {
+  check(state?.status === 'complete');
+  const { assignmentId, assignmentSha256 } = state.assignment;
+  const { report } = state.receipt;
+  const kind = 'hello-m1-lead-completion-v1';
+  const deliveryId = createHash('sha256')
+    .update(JSON.stringify([kind, assignmentSha256, report.reportSha256])).digest('hex');
+  return { kind, recipient: 'local-lead', deliveryId, sourceRevision: revision, assignmentId, assignmentSha256,
+    reportSha256: report.reportSha256, reportStatus: report.status,
+    findings: report.examples.length, recommendation: summary(report) };
+}
+
 // Separate from rehearsal history. An operator offer cannot replace a saved review.
 // Each role owns one end of the link. Neither may resume a previous claim.
 export function openM1Store(root) {
   const reviews = openJournal(join(root, 'reviews.sqlite'));
-  let links, pulses;
+  let links, pulses, leadInbox;
   try {
     links = openJournal(join(root, 'offers.sqlite'));
     pulses = openJournal(join(root, 'owner.sqlite'));
@@ -23,22 +52,33 @@ export function openM1Store(root) {
     links?.close();
     throw error;
   }
-  function read() {
-    const entry = reviews.read();
-    const { state, revision } = entry;
-    if (!revision && state === null) return entry;
-    const { assignment, status, expires, receipt, progress } = state;
-    if (progress !== undefined) {
-      check(['transferring', 'delivered', 'requested', 'approved', 'denied', 'failed', 'approved-held'].includes(progress));
-      if (status === 'complete') check(progress === 'approved');
+  const read = () => decodeReview(reviews.read());
+
+  // The validated complete checkpoint is the durable source. The local lead
+  // receives a bounded projection in its own journal. No model or send port
+  // participates. A crash before this append is recovered by the next read.
+  function deliverToLead(entry) {
+    if (entry.state?.status !== 'complete') return undefined;
+    const delivery = leadCompletion(entry);
+    leadInbox ??= openJournal(join(root, 'lead-completions.sqlite'));
+    const { revision, state } = leadInbox.read();
+    if (revision) {
+      check(Number.isSafeInteger(state?.sourceRevision) && state.sourceRevision > 0);
+      const source = reviews.readAt(state.sourceRevision);
+      check(source && isDeepStrictEqual(state, leadCompletion(decodeReview(source))));
+      if (state.sourceRevision === delivery.sourceRevision) return state;
+      check(state.sourceRevision < delivery.sourceRevision);
     }
-    validateAssignment(assignment);
-    check(isDeepStrictEqual(state, { assignment, status, expires, receipt, ...progressField(progress) }));
-    check(['queued', 'waiting', 'held', 'stopped', 'complete'].includes(status));
-    check(pending(status) ? Number.isSafeInteger(expires) : expires === null);
-    if (status === 'complete') validateReceipt(assignment, receipt);
-    else check(receipt === null);
-    return entry;
+    try {
+      return leadInbox.append(revision, delivery).state;
+    } catch (error) {
+      // Two readers may reach the same pending completion. Only a winning
+      // append of this very receipt counts as delivery. Never replay a send.
+      if (error.message !== 'STALE_CHECKPOINT') throw error;
+      const saved = leadInbox.read().state;
+      check(isDeepStrictEqual(saved, delivery));
+      return saved;
+    }
   }
   function save({ revision, state }, status, expires = null, receipt = null) {
     reviews.append(revision, { assignment: state.assignment, status, expires, receipt, ...progressField(state.progress) });
@@ -147,9 +187,19 @@ export function openM1Store(root) {
       beat?.id === state.assignment.assignmentSha256 && fresh(beat.until, 4000);
   }
   function queue({ revision, assignment }) {
-    const link = links.read().state;
+    const entry = read();
+    const checkOffer = () => {
+      const link = links.read().state;
+      check(entry.revision === revision && link?.revision === revision &&
+        link.id === assignment.linkId && fresh(link.expires, 120_000));
+      return link;
+    };
     validateAssignment(assignment);
-    check(read().revision === revision && link?.revision === revision && link.id === assignment.linkId && fresh(link.expires, 120_000));
+    checkOffer();
+    // Even if no dashboard poll saw the prior result, retain it before a new
+    // assignment can take its place. Only the native-approved queue path calls this.
+    deliverToLead(entry);
+    const link = checkOffer();
     save({ revision, state: { assignment } }, 'queued', Math.min(link.expires, Date.now() + 30_000));
     check(pulse(assignment, true));
   }
@@ -204,27 +254,36 @@ export function openM1Store(root) {
     }
     throw new Error('M1 fence unconfirmed.');
   }
-  function snapshot() {
-    const { state } = read();
+  function view({ state }, completion) {
     if (!state) return { status: 'idle' };
-    const { status, receipt, assignment } = state;
+    const { status, receipt, assignment, progress } = state;
+    const effectiveStatus = pending(status) && !alive(state) ? 'held' : status;
+    const outcome = effectiveStatus === 'held' ? (progress === 'denied' ? 'denied' : 'unknown') :
+      { stopped: 'stopped', complete: 'completed' }[effectiveStatus];
     return {
-      status: pending(status) && !alive(state) ? 'held' : status, linkId: assignment.linkId,
-      assignmentId: assignment.assignmentId, digest: assignment.assignmentSha256, ...progressField(state.progress),
+      status: effectiveStatus, linkId: assignment.linkId,
+      assignmentId: assignment.assignmentId, digest: assignment.assignmentSha256, ...progressField(progress),
+      ...(outcome && { outcome }),
       ...(receipt && { reportStatus: receipt.report.status, findings: receipt.report.examples.length,
-        recommendation: summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
+        recommendation: completion?.recommendation ?? summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
+      ...(completion && { leadDeliveryId: completion.deliveryId }),
     };
   }
-  return { arm, maintainStandby, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, snapshot,
+  function leadSnapshot() {
+    const entry = read();
+    return view(entry, deliverToLead(entry));
+  }
+  return { arm, maintainStandby, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, leadSnapshot,
+    snapshot: () => view(read()),
     hold: id => fence(id, 'held'), stop: id => fence(id, 'stopped'),
-    close() { reviews.close(); links.close(); pulses.close(); } };
+    close() { reviews.close(); links.close(); pulses.close(); leadInbox?.close(); } };
 }
 
 export function openM1Dashboard(root, approve, confirmPair) {
   const store = openM1Store(root);
   let approval, beat, owned, displayed, pairing, shownInvite;
   function getM1() {
-    const { linkId, ...view } = store.snapshot();
+    const { linkId, ...view } = store.leadSnapshot();
     displayed = linkId;
     const { invite, ...connection } = store.connection();
     shownInvite = invite;

@@ -52,6 +52,14 @@ export async function serveHello(profile, input, output, transportClosed, invite
     output.end();
     check(await Promise.race([transportClosed(), delay(3000, false, { ref: false })]) === true);
     store.accept(link, result);
+  } catch (error) {
+    const saved = link && store.snapshot();
+    if (saved?.status === 'stopped' && saved.linkId === link.id) {
+      const stopped = new Error('Hello M1 intake stopped.');
+      stopped.code = 'HELLO_M1_INTAKE_STOPPED';
+      throw stopped;
+    }
+    throw error;
   } finally {
     peer.close();
     try {

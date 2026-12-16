@@ -18,6 +18,8 @@ export interface M1HelloView {
   readonly progress?: 'transferring' | 'delivered' | 'requested' | 'approved' | 'denied' | 'failed' | 'approved-held';
   readonly assignmentId?: string;
   readonly digest?: string;
+  readonly outcome?: 'completed' | 'stopped' | 'denied' | 'unknown';
+  readonly leadDeliveryId?: string;
   readonly reportSha256?: string;
   readonly reportStatus?: 'clean' | 'findings' | 'incomplete';
   readonly findings?: number;

@@ -5,10 +5,12 @@ const { spawnSync } = require('node:child_process');
 const { mkdtempSync, rmSync, readFileSync, writeFileSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { tmpdir } = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const phases = ['complete', 'restore-and-stop', 'restore-stopped', 'm1-report', 'm1-stop', 'm1-restore'];
+const phases = ['complete', 'restore-and-stop', 'restore-stopped', 'm1-report', 'm1-completion-restore',
+  'm1-stop', 'm1-restore', 'm1-unknown', 'm1-unknown-restore'];
 if (!process.versions.electron) {
   assert.equal(process.platform, 'darwin');
   assert.equal(process.versions.node, '24.18.0');
@@ -102,13 +104,29 @@ if (!process.versions.electron) {
         await read('[...' + m1 + '.querySelectorAll("button")].find(b => !b.disabled && b.innerText === ' +
           JSON.stringify(label) + ').click()');
       }
-      if (phase === 'm1-restore') {
-        await see('Intake stopped');
+      const deliveryId = () => read(m1 + '.querySelector("[data-lead-delivery]")?.dataset.leadDelivery ?? null');
+      const deliveryCount = () => {
+        const db = new DatabaseSync(join(dir, 'hello-m1', 'lead-completions.sqlite'), {
+          readOnly: true, allowExtension: false, timeout: 150,
+        });
+        try { return db.prepare('SELECT count(*) AS n FROM checkpoints').get().n; }
+        finally { db.close(); }
+      };
+      if (phase.endsWith('-restore')) {
+        if (phase === 'm1-completion-restore') {
+          await see('Local lead received report');
+          assert.equal(await deliveryId(), readFileSync(join(dir, 'lead-delivery'), 'utf8'));
+        } else {
+          await see(phase === 'm1-restore' ? 'Intake stopped' : 'Outcome unknown');
+          assert.equal(await deliveryId(), null);
+        }
+        assert.equal(deliveryCount(), 1);
         assert.deepEqual(approvals, []);
         assert.ok(await read(m1 + '.scrollWidth <= ' + m1 + '.clientWidth'));
         return;
       }
-      if (phase === 'm1-stop') await see('M1 report saved');
+      if (phase === 'm1-stop') await see('Local lead received report');
+      else if (phase === 'm1-unknown') await see('Intake stopped');
       else await see('Double-click DOSAI-Link');
       const store = openM1Store(join(dir, 'hello-m1'));
       try {
@@ -137,8 +155,17 @@ if (!process.versions.electron) {
           status: 'COMPLETED', modelLaunchAttempted: true, workerIO: { stdoutBytes: bytes.length, stderrBytes: 0 } };
         if (phase === 'm1-report') {
           store.accept(link, receipt);
-          await see('M1 report saved');
+          await see('Local lead received report');
           await see('stay within the limit');
+          const id = await deliveryId();
+          assert.match(id, /^[a-f0-9]{64}$/);
+          assert.equal(deliveryCount(), 1);
+          writeFileSync(join(dir, 'lead-delivery'), id, { flag: 'wx', mode: 0o600 });
+        } else if (phase === 'm1-unknown') {
+          store.hold(link.id); // lost relay before a validated result
+          await see('Outcome unknown');
+          assert.equal(await deliveryId(), null);
+          assert.throws(() => store.accept(link, receipt));
         } else {
           await press('Stop M1 review');
           await see('Intake stopped');

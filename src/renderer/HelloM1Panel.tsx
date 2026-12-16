@@ -22,11 +22,16 @@ const progress = {
   failed: 'M1 reviewer held · Check the local reviewer before continuing.',
 };
 function describe(v: M1HelloView) {
-  if (v.status === 'stopped' && !v.pairing) return 'Intake stopped · Check the M1 for worker exit.';
+  if (v.outcome === 'stopped' && (!v.pairing || v.pairing === 'stopped')) {
+    return 'Intake stopped · Verify worker exit on the M1.';
+  }
   if (v.status === 'queued') return 'Transfer approved · Waiting for the relay.';
   if (v.status === 'held') {
-    if (v.progress === 'denied' || v.progress === 'failed' || v.progress === 'approved-held') return progress[v.progress];
-    return 'Connection interrupted · Stop intake and check the M1.';
+    if (v.outcome === 'denied') return progress.denied;
+    if (v.progress === 'failed' || v.progress === 'approved-held') {
+      return 'Outcome unknown · ' + progress[v.progress];
+    }
+    return 'Outcome unknown · Check the M1 before any new assignment.';
   }
   if (v.status === 'waiting') return v.progress ? progress[v.progress] : 'Sent · M1 approval unconfirmed.';
   if (v.pairing) return pairing[v.pairing];
@@ -105,8 +110,9 @@ export function HelloM1Panel() {
           view ? describe(view) : 'Checking local status…'}</strong>
         {pending && !active && !error && <span>{seconds}s remaining</span>}
       </div>
-      {view?.recommendation && <p className="hello-summary">
-        {prior ? 'Previous report · ' : ''}{view.reportStatus} · {view.findings} reported · Local rule-based summary · {view.recommendation}
+      {view?.recommendation && <p className="hello-summary" data-lead-delivery={view.leadDeliveryId}>
+        {prior ? 'Previous report · ' : ''}{view.leadDeliveryId && 'Local lead received report · '}
+        {view.reportStatus} · {view.findings} reported · {view.recommendation}
       </p>}
       {view?.digest && <details key={view.digest} open={view.status === 'waiting'}>
         <summary>{prior ? 'Previous approval fingerprint' : 'Approval fingerprint'}</summary><code>{view.digest}</code>
