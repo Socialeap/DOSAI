@@ -8,8 +8,11 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { openProject } from '../../tools/coordination-prototype/project-store.mjs';
 import { reviewStudy } from '../../tools/local-coordination-pilot/broker.mjs';
-import { createCodexAppServerFixtureExchange } from '../../tools/local-coordination-pilot/codex-app-server-stdio.mjs';
-import { createCodexGemmaFixture } from '../../tools/local-coordination-pilot/codex-gemma-fixture.mjs';
+import { createCodexAppServerFixtureExchange, createHelloFixtureExchange } from '../../tools/local-coordination-pilot/codex-app-server-stdio.mjs';
+import { createCodexGemmaFixture, createHelloReviewFixture } from '../../tools/local-coordination-pilot/codex-gemma-fixture.mjs';
+import { task, taskSha256 } from '../../tools/local-coordination-pilot/hello-review-task.mjs';
+import { helloAssignment, helloLeadTurn, helloMode, readHelloReport } from '../../tools/local-coordination-pilot/hello-review.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { gemmaFixturePrompt, gemmaPlanSha256 } from '../../tools/local-coordination-pilot/gemma-review-preflight.mjs';
 import { createAntigravityFixtureReview } from '../../tools/local-coordination-pilot/managed-review.mjs';
 import { managedTurn } from '../../tools/local-coordination-pilot/managed-turn.mjs';
@@ -106,7 +109,7 @@ function pilot(t, options = {}) {
   const channels = [], approvals = [], requests = [], updates = [];
   const evidence = observation(options.evidence);
   function start() {
-    const session = createCodexGemmaFixture(root, {
+    const session = (options.hello ? createHelloReviewFixture : createCodexGemmaFixture)(root, {
       publish(update) {
         updates.push(update);
         options.onUpdate?.(update);
@@ -125,7 +128,7 @@ function pilot(t, options = {}) {
               const schema = rpc.params.outputSchema;
               const [field] = schema.required;
               const id = schema.properties[field].enum[0];
-              const reply = options.reply ? options.reply(field, id) : { [field]: id };
+              const reply = options.reply ? options.reply(field, id, rpc) : { [field]: id };
               if (reply) send({ id: rpc.id, result: { turn: running } }, started, message(reply), completed);
             },
           });
@@ -156,8 +159,222 @@ function pilot(t, options = {}) {
     open.delete(session);
     return start();
   }
-  return { session, start, reopen, approvals, channels, requests, updates };
+  return { session, start, reopen, approvals, channels, requests, updates, root };
 }
+
+const shortLimit = { label: 'AAA', limit: 2 };
+const splitEmoji = { label: '*AAA', limit: 4 };
+const findings = { status: 'findings', examples: [shortLimit, splitEmoji] };
+const proposed = { decision: 'add-tests', checks: ['preserve-unicode', 'respect-limit'] };
+
+function helloPilot(t, overrides = {}) {
+  return pilot(t, {
+    hello: true,
+    review: reply => ({
+      ...reply, bytes: Buffer.from(JSON.stringify({
+        assignmentSha256: reply.assignmentSha256, ...(overrides.report ?? findings),
+      })),
+    }),
+    reply: (field, id) => field === 'assignment' ? { assignment: id }
+      : { reportSha256: id, ...(overrides.recommendation ?? proposed) },
+    ...overrides,
+  });
+}
+
+test('Hello lead delegates the fixed packet, prioritizes both examples and reopens without replay', async t => {
+  const { session, reopen, approvals, channels, requests, updates } = helloPilot(t);
+  const saved = await session.run();
+  assert.equal(saved.phase, 'complete');
+  assert.equal(saved.liveLaunchPermitted, false);
+  assert.deepEqual(updates.map(value => value.phase),
+    ['approval', 'assigning', 'assigned', 'reviewing', 'result', 'synthesizing', 'complete']);
+  assert.equal(saved.assignment.taskSha256, taskSha256);
+  assert.notEqual(saved.assignment.planSha256, gemmaPlanSha256);
+  assert.equal(approvals[0].plan.mode, helloMode);
+  assert.equal(approvals[0].digest, sha(approvals[0].plan));
+  assert.equal(approvals[1].digest, saved.assignment.assignmentSha256);
+  assert.equal(sha(approvals[1].plan), saved.assignment.planSha256);
+  assert.equal(requests[0].request.prompt, task);
+  assert.equal(requests[0].request.plan.network, false);
+  assert.equal(requests[0].request.plan.tools, false);
+  assert.deepEqual(saved.report.examples, findings.examples);
+  assert.deepEqual(saved.recommendation, { reportSha256: saved.report.reportSha256, ...proposed });
+  assert.match(saved.summary, /exact-fit.*😀AAA.*Unicode.*AAA.*within the limit/);
+  for (const [index, stream] of channels.entries()) {
+    const data = JSON.parse(stream.commands[3].params.input[0].text.split('\n')[1]);
+    assert.deepEqual(data, { assignmentSha256: saved.assignment.assignmentSha256, task,
+      ...(index === 1 && { report: saved.report }) });
+    assert.ok(stream.input.destroyed && stream.output.destroyed);
+  }
+  const restored = reopen();
+  assert.deepEqual(await restored.run(), saved);
+  assert.deepEqual(restored.stop(), saved);
+  assert.deepEqual([approvals.length, requests.length, channels.length], [2, 1, 2]);
+});
+
+test('clean, partial, incomplete and single-finding reviews retain their distinct scope', async t => {
+  for (const [status, examples, decision, checks, wording] of [
+    ['clean', [], 'no-gaps-reported', [], /no gaps within/],
+    ['incomplete', [], 'request-review', [], /follow-up/],
+    ['incomplete', [splitEmoji], 'request-review', ['preserve-unicode'], /follow-up.*Unicode/],
+    ['findings', [shortLimit], 'add-tests', ['respect-limit'], /within the limit/],
+  ]) {
+    const { session, reopen } = helloPilot(t, {
+      report: { status, examples }, recommendation: { decision, checks },
+    });
+    const saved = await session.run();
+    assert.equal(saved.phase, 'complete');
+    assert.equal(saved.report.status, status);
+    assert.equal(saved.needsFollowUp, decision === 'request-review');
+    assert.match(saved.summary, wording);
+    assert.deepEqual(reopen().view(), saved);
+  }
+});
+
+test('Hello rejects unbound, duplicate, oversized and unsupported reviewer claims before synthesis', async t => {
+  for (const invalid of [
+    { ...findings, assignmentSha256: 'a'.repeat(64) },
+    { ...findings, examples: [shortLimit, { label: 'AAAA', limit: 1 }] },
+    { ...findings, examples: [{ label: 'AAAAA', limit: 4 }] },
+    { ...findings, examples: [{ label: 'external text', limit: 1 }] },
+    { ...findings, examples: [] }, { ...findings, status: 'clean' },
+    { ...findings, extra: true }, { status: 'unknown', examples: [] },
+    Buffer.alloc(1025), Buffer.from('{"status":"clean","status":"findings"}'),
+  ]) {
+    const { session, channels, reopen } = helloPilot(t, {
+      review: reply => ({ ...reply, bytes: Buffer.isBuffer(invalid) ? invalid :
+        Buffer.from(JSON.stringify({ assignmentSha256: reply.assignmentSha256, ...invalid })) }),
+    });
+    const saved = await session.run();
+    assert.equal(saved.held, true);
+    assert.equal(saved.report, null);
+    assert.deepEqual(await reopen().run(), saved);
+    assert.equal(channels.length, 1);
+  }
+});
+
+test('a digest alone, omissions, inventions or false clearance hold synthesis and retain the report', async t => {
+  for (const [report, recommendation] of [
+    [findings, {}], [findings, { ...proposed, reportSha256: 'b'.repeat(64) }],
+    [findings, { ...proposed, checks: ['respect-limit'] }],
+    [findings, { ...proposed, checks: ['respect-limit', 'respect-limit'] }],
+    [findings, { ...proposed, decision: 'no-gaps-reported' }],
+    [findings, { ...proposed, note: 'unscoped text' }],
+    [{ status: 'clean', examples: [] }, proposed],
+    [{ status: 'incomplete', examples: [] }, { decision: 'no-gaps-reported', checks: [] }],
+  ]) {
+    const { session, reopen, channels } = helloPilot(t, { report, recommendation });
+    const held = await session.run();
+    assert.equal(held.phase, 'synthesizing');
+    assert.ok(held.held);
+    assert.deepEqual(held.report.examples, report.examples);
+    assert.equal(held.recommendation, null);
+    assert.deepEqual(await reopen().run(), held);
+    assert.equal(channels.length, 2);
+  }
+});
+
+test('Stop from another window during synthesis keeps the report and fences late replies', async t => {
+  const pending = Promise.withResolvers();
+  const { session, start, reopen, channels, requests } = helloPilot(t, {
+    reply(field, id) {
+      if (field === 'assignment') return { assignment: id };
+      pending.resolve(id);
+    },
+  });
+  const owner = start();
+  const result = session.run();
+  const id = await Promise.race([pending.promise, result.then(() => assert.fail('No synthesis turn'))]);
+  const stopped = owner.stop();
+  assert.equal(stopped.phase, 'stopped');
+  assert.equal(stopped.report.reportSha256, id);
+  assert.equal(stopped.recommendation, null);
+  channels[1].input.write(Buffer.from([{ id: 3, result: { turn: running } }, started,
+    message({ reportSha256: id, ...proposed }), completed]
+    .map(frame => JSON.stringify(frame) + '\n').join('')));
+  assert.deepEqual(await result, stopped);
+  assert.ok(channels[1].input.destroyed && channels[1].output.destroyed);
+  assert.deepEqual(await reopen().run(), stopped);
+  assert.deepEqual([channels.length, requests.length], [2, 1]);
+});
+
+test('a foreign report or edited Hello prompt cannot open the lead channel', async () => {
+  const assignment = helloAssignment();
+  const report = readHelloReport(assignment, Buffer.from(JSON.stringify({
+    assignmentSha256: assignment.assignmentSha256, ...findings,
+  })));
+  const turn = helloLeadTurn(assignment, 'synthesize', report);
+  const edited = {
+    ...request, params: {
+      ...request.params, outputSchema: turn.schema, input: [{ type: 'text', text: turn.prompt + ' extra' }],
+    },
+  };
+  let opens = 0;
+  for (const bound of [assignment, helloAssignment()]) {
+    const exchange = createHelloFixtureExchange(() => { opens++; }, bound, 'synthesize', report);
+    await assert.rejects(exchange(edited, { appServer, signal: new AbortController().signal }));
+  }
+  assert.equal(opens, 0);
+});
+
+test('Stop during Hello review aborts a nonresponsive reviewer and no synthesis can restart', async t => {
+  const pending = Promise.withResolvers();
+  const arrived = Promise.withResolvers();
+  const { session, reopen, channels, requests } = helloPilot(t, {
+    review(reply) { arrived.resolve(reply); return pending.promise; },
+  });
+  const runningSession = session.run();
+  const reply = await Promise.race([arrived.promise, runningSession.then(() => assert.fail('No review'))]);
+  const stopped = session.stop();
+  assert.equal(stopped.phase, 'stopped');
+  assert.equal(stopped.report, null);
+  assert.equal(requests[0].request.signal.aborted, true);
+  assert.deepEqual(await runningSession, stopped);
+  pending.resolve({ ...reply, bytes: Buffer.from(JSON.stringify({
+    assignmentSha256: reply.assignmentSha256, ...findings,
+  })) });
+  await setImmediate();
+  assert.deepEqual(await reopen().run(), stopped);
+  assert.deepEqual([channels.length, requests.length], [1, 1]);
+});
+
+test('Hello respects separate approvals and loss of included usage before synthesis', async t => {
+  for (const [options, count] of [
+    [{ leadApproval: () => false }, 0],
+    [{ workerApproval: () => gemmaPlanSha256 }, 1],
+    [{ worker: () => ({ available: true, externalCostCents: 1 }) }, 0],
+  ]) {
+    const { session, channels, requests } = helloPilot(t, options);
+    assert.ok((await session.run()).held);
+    assert.deepEqual([channels.length, requests.length], [count, 0]);
+  }
+  let expired = false;
+  const { session, channels, reopen } = helloPilot(t, {
+    onUpdate: saved => { if (saved.phase === 'result') expired = true; },
+    observe: bytes => expired ? observation({ includedUsageAvailable: false }) : bytes,
+  });
+  const held = await session.run();
+  assert.equal(held.phase, 'result');
+  assert.ok(held.held && held.report && !held.recommendation);
+  assert.deepEqual(await reopen().run(), held);
+  assert.equal(channels.length, 1);
+});
+
+test('corrupt persisted recommendation is rejected before display or another exchange', async t => {
+  const { session, root, channels, reopen } = helloPilot(t);
+  const saved = await session.run();
+  const db = new DatabaseSync(join(root, helloMode, 'handoff.sqlite'));
+  try {
+    db.prepare("UPDATE checkpoints SET snapshot = json_set(snapshot, '$.recommendation.decision', 'no-gaps-reported') WHERE revision = ?")
+      .run(saved.revision);
+  } finally {
+    db.close();
+  }
+  const restored = reopen();
+  assert.throws(restored.view);
+  await assert.rejects(restored.run());
+  assert.equal(channels.length, 2);
+});
 
 test('Codex assigns Gemma once and acknowledges only the saved result with no manual forwarding', async t => {
   const { session, reopen, approvals, channels, requests, updates } = pilot(t);
