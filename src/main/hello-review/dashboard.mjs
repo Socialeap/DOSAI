@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openJournal, privateDirectory } from '../tagged-handoff/relay-journal.mjs';
 import { createOfflineSession } from './session.mjs';
-import { helloLeadTurn, validateRecommendation } from './hello-review.mjs';
+import { assertion, helloLeadTurn, validateRecommendation } from './hello-review.mjs';
 import { task } from './hello-review-task.mjs';
 
 // A scripted demonstration, with no account, executable, model or network port.
@@ -90,6 +90,11 @@ export function openHelloDashboard(root, approve) {
       number, phase, held: saved?.held ?? false,
       canStart: !active && terminal, canStop: !terminal,
       reportStatus: saved?.report?.status ?? null, findings: saved?.report?.examples.length ?? 0,
+      leadApproved: saved?.leadApproved === true, reviewerApproved: saved?.reviewerApproved === true,
+      // Only the validated sample alphabet and a closed issue kind reach the cards.
+      issues: saved?.report?.examples.map(example => ({
+        kind: assertion(example), sample: example.label.replaceAll('*', '😀'), limit: example.limit,
+      })) ?? [],
       summary: saved?.summary ?? null, needsFollowUp: saved?.needsFollowUp ?? false,
     };
   }

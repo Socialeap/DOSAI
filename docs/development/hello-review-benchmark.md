@@ -22,8 +22,11 @@ A digest acknowledgment alone is incomplete.
 
 ## Desktop rehearsal
 
-In a build containing this panel, open **Hello! · Button label review**.
-Both roles use scripted replies on this Mac. The dashboard uses the same
+Open DOSAI from the Dock. In **Hello! · Offline practice**, look for
+**Do the button labels fit?** The green lead assigns the check and the purple
+reviewer looks for text that breaks when shortened. Both roles use scripted
+replies on this Mac. Leave the separate **Gemma 4 on M1** controls alone.
+The dashboard uses the same
 [session](../../src/main/hello-review/session.mjs) and validation rules as the
 offline tests. Its delays make progress visible and must never enter the benchmark.
 
@@ -33,8 +36,10 @@ offline tests. Its delays make progress visible and must never enter the benchma
    **Approve reviewer** to run the scripted coverage check. Each dialog
    defaults to Cancel and expires after 60 seconds. A denial or interruption
    leaves work on hold. Use **Stop review** to close a held rehearsal.
-3. Expect two findings and a recommendation covering short limits, Unicode
-   and an exact-fit control. Reopen DOSAI to see the latest saved state.
+3. Watch the checkmarks appear as DOSAI saves each step. Expect two findings.
+   Three dots overflow a two-character button, and another label cuts an emoji
+   in half. Open **Lead’s test notes** to see the recommended checks. Reopen
+   DOSAI to see the latest saved state.
 4. Choose **New rehearsal** for a separate assignment with fresh approvals.
    Select **Stop review** during **Preparing recommendation**. After relaunch,
    expect **Stopped · Report saved**, two findings and no recommendation.
@@ -46,8 +51,8 @@ or mismatched record requires investigation before another attempt.
 
 For offline QA on macOS, use pinned Node 24.18.0 and freshly built main,
 preload and renderer bundles. The smoke test launches unpackaged Electron
-three times under the production URL policy with a disposable profile and
-simulated dialog responses. Verify actual native dialogs and signing separately.
+for nine scenarios under the production URL policy with a disposable profile
+and simulated dialog responses. Verify native dialogs and signing separately.
 
 ```sh
 "$HOME/.local/bin/codex-heavy" node --test --test-concurrency=1 tests/review/hello-review-ipc.test.mjs

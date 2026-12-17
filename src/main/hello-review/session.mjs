@@ -42,6 +42,10 @@ function decodeCheckpoint({ revision, state }, mode, steps, legacy) {
       throw new Error('Invalid saved Hello review.');
     }
     return { revision, phase: stopped ? 'stopped' : state.step, assignment, report, recommendation,
+      // These checkpoints follow the two digest checks. A pending dialog or
+      // a Stop alone never counts as a decision, including after relaunch.
+      leadApproved: index >= steps.indexOf('assigning'),
+      reviewerApproved: index >= steps.indexOf('reviewing'),
       needsFollowUp: recommendation?.decision === 'request-review',
       summary: recommendation ? describeRecommendation(report, recommendation) : null };
   }

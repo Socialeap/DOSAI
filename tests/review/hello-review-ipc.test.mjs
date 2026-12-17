@@ -102,11 +102,17 @@ test('Hello review exposes only trusted zero-argument calls and fails closed at 
   const denied = await api.start();
   assert.equal(denied.phase, 'approval');
   assert.ok(denied.held && !denied.canStart);
-  await api.stop();
+  assert.ok(!denied.leadApproved && !denied.reviewerApproved);
+  assert.deepEqual(denied.issues, []);
+  assert.equal((await api.stop()).leadApproved, false);
   decisions.push(accept);
   const held = await api.start();
   assert.equal(held.phase, 'assigned');
   assert.ok(held.held && !held.reportStatus);
+  assert.ok(held.leadApproved && !held.reviewerApproved);
+  assert.deepEqual(held.issues, []);
+  const stopped = await api.stop();
+  assert.ok(stopped.leadApproved && !stopped.reviewerApproved);
   assert.deepEqual(dialogs.map(d => d.buttons[1]), ['Approve lead', 'Approve lead', 'Approve reviewer']);
   for (const d of dialogs) {
     assert.equal(d.defaultId, 0);
@@ -139,13 +145,21 @@ test('Hello panel reopens a saved recommendation and preserves only completed wo
   const { dialogs, decisions, reopen } = launch(t);
   decisions.push(accept, accept);
   const run = api.start();
-  await until('assigning');
-  await until('reviewing');
+  const assigning = await until('assigning');
+  assert.ok(assigning.leadApproved && !assigning.reviewerApproved);
+  const reviewing = await until('reviewing');
+  assert.ok(reviewing.leadApproved && reviewing.reviewerApproved);
+  assert.deepEqual(reviewing.issues, []);
   const saved = await until('synthesizing');
   assert.equal(saved.findings, 2);
+  assert.deepEqual(saved.issues, [
+    { kind: 'respect-limit', sample: 'AAA', limit: 2 },
+    { kind: 'preserve-unicode', sample: '😀AAA', limit: 4 },
+  ]);
   assert.equal(saved.summary, null);
   const done = await run;
   assert.equal(done.phase, 'complete');
+  assert.deepEqual(done.issues, saved.issues);
   assert.match(done.summary, /preserve valid Unicode/);
   assert.match(done.summary, /stay within the limit/);
   reopen();
@@ -158,6 +172,8 @@ test('Hello panel reopens a saved recommendation and preserves only completed wo
     const stopped = await pending;
     assert.equal(stopped.phase, 'stopped');
     assert.equal(stopped.findings, phase === 'reviewing' ? 0 : 2);
+    assert.deepEqual(stopped.issues, phase === 'reviewing' ? [] : saved.issues);
+    assert.ok(stopped.leadApproved && stopped.reviewerApproved);
     assert.equal(stopped.summary, null);
     reopen();
     assert.deepEqual(await api.getSnapshot(), stopped);
