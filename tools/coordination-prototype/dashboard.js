@@ -57,7 +57,7 @@
     return names[agent];
   }
 
-  function render({ phase, states: tasks, events }) {
+  function render({ phase, states: tasks, events, waitingToResumeTask }) {
     const configured = Boolean(savedProject?.profileLabels);
     const running = phase === 'running';
     graph.dataset.phase = phase;
@@ -76,6 +76,7 @@
       if (phase === 'idle') node.state.textContent = 'Ready';
       else if (phase === 'blocked' || phase === 'stopped') node.state.textContent = 'Stopped';
       else if (role === 'lead') node.state.textContent = phase === 'complete' ? 'Review complete' : 'Coordinating';
+      else if (role === waitingToResumeTask) node.state.textContent = 'Waiting to resume';
       else node.state.textContent = states[tasks[role] ?? 'pending'];
     }
 
@@ -114,6 +115,7 @@
       phase: saved.phase,
       states: Object.fromEntries(Object.entries(saved.tasks).map(([task, item]) => [task, item.status])),
       events: saved.events,
+      waitingToResumeTask: saved.waitingToResumeTask,
     });
     const receipts = byId('context-receipts');
     receipts.hidden = !saved.contextReceipts?.length;

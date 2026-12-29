@@ -79,13 +79,27 @@ test('Resume requires fresh approval and completes only the unfinished reviewer 
       const reopened = openProject(path, { mode, roleConfig });
       t.after(() => reopened.close());
       const plans = [];
-      const review = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, {
+      const renderedStates = new Set();
+      const reviewerCard = unfinished === 'test' ? 'state-carbon' : 'state-claude';
+      let render;
+      const review = reviewModule.createRoleBasedFixtureReview(reopened, state => {
+        render(state);
+        renderedStates.add(nodes.get(reviewerCard).textContent);
+      }, {
         confirm(plan, digest) {
           assert.deepEqual(reopened.snapshot(), checkpoint);
+          assert.equal(nodes.get(reviewerCard).textContent, 'Waiting to resume');
+          assert.equal(nodes.get('run').disabled, true);
           plans.push({ plan, digest });
           return plans.length === 2;
         },
       });
+      const { nodes } = mountDashboard({ dosaiProject: {
+        view: async () => review.view(),
+        subscribe(receive) { render = receive; },
+      } });
+      await setImmediate();
+      assert.equal(nodes.get(reviewerCard).textContent, 'Waiting to resume');
       assert.equal((await review.run()).resumeReviewer, reviewer);
       assert.equal((await review.resume()).notice, 'Resume blocked');
       assert.deepEqual(plans, []);
@@ -95,9 +109,13 @@ test('Resume requires fresh approval and completes only the unfinished reviewer 
 
       assert.equal((await review.resume()).notice, 'Resume declined');
       assert.deepEqual(reopened.snapshot(), checkpoint);
+      assert.equal(nodes.get(reviewerCard).textContent, 'Waiting to resume');
+      assert.equal(renderedStates.has('Working'), false);
       const completed = await review.resume();
       assert.equal(completed.phase, 'complete', completed.notice);
       assert.equal(completed.tasks[unfinished].status, 'complete');
+      assert.ok(renderedStates.has('Working'));
+      assert.equal(nodes.get(reviewerCard).textContent, 'Done');
       assert.deepEqual(completed.tasks[finished], checkpoint.tasks[finished]);
       assert.deepEqual(completed.contextReceipts, checkpoint.contextReceipts);
       assert.deepEqual(completed.events.slice(0, -1), checkpoint.events);

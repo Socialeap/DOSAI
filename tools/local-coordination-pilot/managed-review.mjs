@@ -84,7 +84,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
   }
 
   function view(saved = project.snapshot()) {
-    const resumeTask = attempt || stopPending ? undefined : resumableRoleReviewTask(project, saved);
+    const waitingToResumeTask = stopPending || attempt?.broker ? undefined : resumableRoleReviewTask(project, saved);
     return {
       ...saved, mode: 'managed-review', active: Boolean(attempt && !attempt.controller.signal.aborted),
       notice: saved.contextReceipts === null && saved.phase === 'idle'
@@ -92,7 +92,8 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       ...(stopPending ? { stopPending: true } : {}),
       ...(reviewerModel ? { reviewerModel, ...(saved.phase === 'idle' ? { roles } : {}) } : {}),
       ...(roleReview ? { profileLabels: roleReview.profileLabels } : {}),
-      ...(resumeTask ? { resumeReviewer: roles[resumeTask] } : {}),
+      ...(waitingToResumeTask ? { waitingToResumeTask } : {}),
+      ...(!attempt && waitingToResumeTask ? { resumeReviewer: roles[waitingToResumeTask] } : {}),
     };
   }
 
