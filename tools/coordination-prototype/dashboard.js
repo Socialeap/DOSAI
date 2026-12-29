@@ -8,6 +8,7 @@
   const run = byId('run');
   const stop = byId('stop');
   const status = byId('session-status');
+  const acknowledgeBoth = byId('ack-both');
   const project = globalThis.dosaiProject;
 
   const titles = { lead: 'Lead engineer', review: 'Review specialist', test: 'Test specialist' };
@@ -56,7 +57,7 @@
     return names[agent];
   }
 
-  function render({ phase, states: tasks, events }) {
+  function render({ phase, states: tasks, events, waitingToResumeTask }) {
     const configured = Boolean(savedProject?.profileLabels);
     const running = phase === 'running';
     graph.dataset.phase = phase;
@@ -75,6 +76,7 @@
       if (phase === 'idle') node.state.textContent = 'Ready';
       else if (phase === 'blocked' || phase === 'stopped') node.state.textContent = 'Stopped';
       else if (role === 'lead') node.state.textContent = phase === 'complete' ? 'Review complete' : 'Coordinating';
+      else if (role === waitingToResumeTask) node.state.textContent = 'Waiting to resume';
       else node.state.textContent = states[tasks[role] ?? 'pending'];
     }
 
@@ -113,6 +115,7 @@
       phase: saved.phase,
       states: Object.fromEntries(Object.entries(saved.tasks).map(([task, item]) => [task, item.status])),
       events: saved.events,
+      waitingToResumeTask: saved.waitingToResumeTask,
     });
     const receipts = byId('context-receipts');
     receipts.hidden = !saved.contextReceipts?.length;
@@ -171,6 +174,10 @@
       status.textContent = inbox.pending ? 'Both findings saved together' : 'Both findings acknowledged';
       byId('state-codex').textContent = inbox.pending ? 'Awaiting acknowledgment' : 'Review complete';
     }
+    const canAcknowledge = saved.phase === 'complete' &&
+      !saved.active && !saved.stopPending && !saved.legacyInbox && !saved.deliveryUnconfirmed;
+    acknowledgeBoth.hidden = saved.phase !== 'complete' || inbox?.pending !== 2;
+    acknowledgeBoth.disabled = acknowledgeBoth.hidden || !canAcknowledge;
     for (const [task, item] of Object.entries(saved.tasks)) {
       byId('done-' + task).checked = item.status === 'complete';
       byId('note-' + task).textContent = item.note || (item.status === 'pending' ? 'Waiting for assignment' : '');
@@ -179,8 +186,8 @@
       owner.dataset.acknowledged = String(Boolean(finding?.acknowledged));
       owner.textContent = agentLabel(roles[task]) + (finding?.acknowledged ? ' · Acknowledged' : '');
       const button = byId('ack-' + task);
-      button.hidden = !finding || finding.acknowledged || saved.phase !== 'complete';
-      button.disabled = Boolean(button.hidden || saved.active || saved.stopPending || saved.legacyInbox || saved.deliveryUnconfirmed);
+      button.hidden = !acknowledgeBoth.hidden || !finding || finding.acknowledged || saved.phase !== 'complete';
+      button.disabled = button.hidden || !canAcknowledge;
       button.ariaLabel = 'Acknowledge ' + agentLabel(roles[task]) + ' finding';
     }
   }
@@ -190,8 +197,16 @@
       ? 'Saved project unavailable. Showing the last confirmed update.'
       : 'Saved project unavailable.';
     run.disabled = true;
+    acknowledgeBoth.disabled = true;
     for (const task of ['review', 'test']) byId('ack-' + task).disabled = true;
   }
+
+  acknowledgeBoth.addEventListener('click', () => {
+    if (!project || acknowledgeBoth.hidden || acknowledgeBoth.disabled) return;
+    const pending = savedProject.leadInbox.items.filter(item => !item.acknowledged);
+    acknowledgeBoth.disabled = true;
+    void project.acknowledge(pending.map(item => item.deliveryId)).then(renderProject).catch(projectError);
+  });
 
   for (const task of ['review', 'test']) {
     const button = byId('ack-' + task);

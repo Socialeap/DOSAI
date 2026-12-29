@@ -332,11 +332,12 @@ export async function runP1PackagedRuntimeAudit() {
       }
 
       return {
-        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'helloReview,review,runtime,taggedHandoff' &&
+        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'helloReview,review,runtime,taggedHandoff,visitPractice' &&
           Object.keys(window.dosai.helloReview).sort().join(',') === 'getM1,getSnapshot,pairM1,sendM1,start,stop,stopM1' &&
           Object.keys(window.dosai.review).sort().join(',') ===
             'getGemmaAssignment,getGemmaFixture,getSession,importGemmaAssignment,importGemmaFixture,importReports,issueGemmaAssignment,prepare,recordReport,requestApproval,sendGemmaAssignment,stop,stopGemmaAssignment' &&
-          Object.keys(window.dosai.taggedHandoff).sort().join(',') === 'getSnapshot,resume,start,stop',
+          Object.keys(window.dosai.taggedHandoff).sort().join(',') === 'getSnapshot,resume,start,stop' &&
+          Object.keys(window.dosai.visitPractice).sort().join(',') === 'acknowledge,getSnapshot,resume,start,stop',
         frameBridgeUnavailable,
         frozenBridge: Object.isFrozen(window.dosai) && Object.isFrozen(window.dosai.runtime) &&
           Object.isFrozen(window.dosai.review) && Object.isFrozen(window.dosai.taggedHandoff) &&

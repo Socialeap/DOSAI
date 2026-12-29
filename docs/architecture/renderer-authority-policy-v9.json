@@ -1,0 +1,12 @@
+{
+  "schema_version": 9,
+  "supersedes": "docs/architecture/renderer-authority-policy-v8.json",
+  "accepted_adr": "docs/decisions/0001-runtime-and-privilege-boundaries.md",
+  "additional_allowed_calls": [
+    { "path": "window.dosai.visitPractice.getSnapshot", "argument_count": 0 },
+    { "path": "window.dosai.visitPractice.start", "argument_count": 0 },
+    { "path": "window.dosai.visitPractice.resume", "argument_count": 0 },
+    { "path": "window.dosai.visitPractice.stop", "argument_count": 0 },
+    { "path": "window.dosai.visitPractice.acknowledge", "argument_count": 1 }
+  ]
+}

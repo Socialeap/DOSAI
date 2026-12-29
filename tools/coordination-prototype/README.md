@@ -148,12 +148,13 @@ connection. The installed Dock app is a separate release.
 1. Approve **Run review**. The checklist becomes one **Lead inbox** card
    when both findings are saved. The simulated lead reads them together.
    Both still show as pending. Reading alone never acknowledges a finding.
-2. Choose **Acknowledge** beside Reviewer A and confirm locally. Only the
-   simulated lead runs. Its approval covers reading the pending findings
-   and acknowledging that one result. Cancel leaves both pending.
-3. Quit and reopen the same folder. Both findings should be visible with
-   one pending. No work starts on launch. Acknowledge B to reach zero.
-   Acknowledging receipt grants no permission to act on the finding.
+2. Choose **Confirm receipt of 2 findings** and approve the two listed
+   results in one local dialog. The simulated lead reads the pair and
+   acknowledges both findings together. Cancel leaves both pending.
+3. Quit and reopen the same folder after confirming. Both findings should
+   be visible as acknowledged with zero pending. If a saved inbox has one
+   finding pending, its individual **Acknowledge** action is available.
+   Acknowledgment records receipt only. Execution requires its own approval.
 4. To check cancellation, use a new project. Choose **Stop session** with
    findings pending. Reopen it and verify the saved findings remain visible,
    the session stays stopped and acknowledgment is unavailable.
@@ -161,8 +162,9 @@ connection. The installed Dock app is a separate release.
 Fresh two-reviewer databases use schema 5. Each result and its delivery row
 commit in one SQLite transaction. A delivery binds this session, the configured
 team, assignment, context receipt and exact result. Each lead read gets a new
-generation. Only the approved delivery can be acknowledged under the same
-active claim and generation. The inbox count changes independently of the six
+generation. A grouped approval binds the exact delivery IDs and result
+digests under one claim and read generation. Both acknowledgments commit in
+one transaction. The inbox count changes independently of the six
 review events. The local database is trusted storage, with consistency checks
 and no remote attestation. Existing databases are never migrated automatically.
 Schema 4 inboxes keep their saved findings and Stop control. New sends from
@@ -176,8 +178,8 @@ those inboxes are blocked because they lack the transfer record.
   then use **Stop session** to close. There is no resend or override.
 - **Database busy** means a write failed. Wait for the other writer to
   finish. Check the pending count before approving an available action again.
-  A packet receipt only confirms delivery. A separate acknowledgment closes
-  one finding. A saved acknowledgment remains authoritative after disconnect.
+  The packet receipt records delivery. The separate acknowledgment closes
+  the scoped findings and remains saved after disconnect.
 - **Stop not saved** means this window has blocked further work, but the
   database is locked. Keep the window open, release the lock and select
   **Retry Stop**. Verify the stopped state before closing. The pending Stop

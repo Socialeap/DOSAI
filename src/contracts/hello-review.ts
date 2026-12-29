@@ -7,6 +7,13 @@ export interface HelloReviewView {
   readonly held: boolean;
   readonly reportStatus: 'clean' | 'findings' | 'incomplete' | null;
   readonly findings: number;
+  readonly leadApproved: boolean;
+  readonly reviewerApproved: boolean;
+  readonly issues: readonly {
+    readonly kind: 'respect-limit' | 'preserve-unicode';
+    readonly sample: string;
+    readonly limit: number;
+  }[];
   readonly summary: string | null;
   readonly needsFollowUp: boolean;
 }

@@ -259,23 +259,40 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
         return pending;
       });
     }
-    function acknowledge({ deliveryId, resultDigest, generation }) {
+    function acknowledgeFindings({ findings, generation }) {
       return transaction('BEGIN IMMEDIATE', () => {
         leadClaim();
         const current = read();
-        const item = current.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
         if (current.deliveryUnconfirmed || current.phase !== 'complete' || actor !== current.roles.lead ||
-            !item || item.resultDigest !== resultDigest || typeof generation !== 'string' ||
-            !/^[a-f0-9]{32}$/.test(generation)) throw new Error('Lead acknowledgment rejected.');
-        assertAdmitted(current);
-        if (!item.acknowledged) {
-          const { changes } = db.prepare(`UPDATE lead_delivery SET acknowledged_generation = ?
-            WHERE delivery_id = ? AND acknowledged_generation IS NULL`)
-            .run(generation, deliveryId);
-          if (changes !== 1) throw new Error('Acknowledgment was not saved.');
+            typeof generation !== 'string' || !/^[a-f0-9]{32}$/.test(generation)) {
+          throw new Error('Lead acknowledgment rejected.');
         }
-        return { deliveryId, acknowledged: true };
+        const items = findings.map(({ deliveryId, resultDigest }) => current.leadInbox.items.find(
+          entry => entry.deliveryId === deliveryId && entry.resultDigest === resultDigest));
+        if (items.some(item => !item) ||
+            (items.length === 2 && (current.leadInbox.pending !== 2 || items[0] === items[1]))) {
+          throw new Error('Lead acknowledgment rejected.');
+        }
+        assertAdmitted(current);
+        const update = db.prepare(`UPDATE lead_delivery SET acknowledged_generation = ?
+          WHERE delivery_id = ? AND acknowledged_generation IS NULL`);
+        for (const item of items) {
+          if (!item.acknowledged && update.run(generation, item.deliveryId).changes !== 1) {
+            throw new Error('Acknowledgment was not saved.');
+          }
+        }
+        return { deliveryIds: items.map(item => item.deliveryId), acknowledged: true };
       });
+    }
+    function acknowledge(args) {
+      acknowledgeFindings({ findings: [args], generation: args.generation });
+      return { deliveryId: args.deliveryId, acknowledged: true };
+    }
+    function acknowledgeBatch(args) {
+      if (!Array.isArray(args.findings) || args.findings.length !== 2) {
+        throw new Error('Lead acknowledgment rejected.');
+      }
+      return acknowledgeFindings(args);
     }
     function recordContextRead({ task = 'review', id, section, sourceSha256, catalogSha256 }) {
       const context = { id, section, sourceSha256, catalogSha256 };
@@ -300,7 +317,7 @@ export function openProject(path, { mode = 'demo', roleConfig } = {}) {
       });
     }
     return Object.freeze({ snapshot, update, ...(roleReview ? { recordContextRead } : {}),
-      ...(leadClaim ? { transfer, acknowledge } : {}) });
+      ...(leadClaim ? { transfer, acknowledge, acknowledgeBatch } : {}) });
   }
 
   function stop() {

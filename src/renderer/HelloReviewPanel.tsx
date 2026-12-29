@@ -1,108 +1,179 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { HelloReviewView } from '../contracts/hello-review';
+import { PracticeScene } from './PracticeScene';
+import './hello-practice.css';
 
-const stages = [
-  ['Codex', 'Assign review', 'M5 12 12 5l7 7-7 7z'],
-  ['Gemma', 'Check coverage', 'M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0'],
-  ['Codex', 'Recommend tests', 'M4 6h16M4 12h10M4 18h6m4-1 2 2 5-6'],
-] as const;
+const cards = {
+  idle: ['Ready to rehearse', 'Start to see how the team checks two sample labels. You’ll get two approval prompts.', 'Assigns the test', 'Checks the labels', 'Sample'],
+  approval: ['Waiting for lead approval', 'Check the first request in the Mac dialog.', 'Needs permission', 'Waiting', 'Permission'],
+  assigning: ['Assigning the review', 'The lead is passing the sample labels to the reviewer.', 'Assigning', 'Waiting', 'To reviewer'],
+  assigned: ['Waiting for reviewer approval', 'The reviewer needs your permission to check the sample.', 'Assigned', 'Needs permission', 'Permission'],
+  reviewing: ['Checking sample labels', 'The reviewer is looking for text that overflows or breaks an emoji.', 'Waiting for report', 'Checking labels', 'Checking'],
+  result: ['Reviewer report saved', 'The report is ready for the lead.', 'Waiting for report', 'Report saved', 'To lead'],
+  synthesizing: ['Preparing recommendation', 'The lead is turning the saved report into suggested tests.', 'Reading report', 'Report saved', 'To lead'],
+  complete: ['Recommendation saved', 'Read the findings and open the lead’s test notes below. No code was changed.', 'Advice ready', 'Report saved', 'Delivered'],
+  stopped: ['Stopped', 'This rehearsal ended before a report was saved. A new rehearsal needs fresh approvals.', 'Stopped', 'Stopped', 'Closed'],
+} as const;
 
-const labels = {
-  idle: 'Ready to rehearse',
-  approval: 'Waiting for lead approval',
-  assigning: 'Assigning the review',
-  assigned: 'Waiting for reviewer approval',
-  reviewing: 'Checking sample labels',
-  result: 'Reviewer report saved',
-  synthesizing: 'Report saved · Preparing recommendation',
-  complete: 'Recommendation saved',
-  stopped: 'Stopped',
-};
+type Card = readonly [string, string, string, string, string];
 
-function status(view: HelloReviewView) {
-  if (view.held) return view.reportStatus ? 'Report saved · Lead review on hold' : 'Review on hold · Stop before starting again';
-  if (view.phase === 'stopped' && view.reportStatus) return 'Stopped · Report saved';
-  if (view.needsFollowUp) return 'Follow-up needed';
-  return labels[view.phase];
+function describe(view: HelloReviewView | undefined, pending: 'start' | 'stop' | null, error: string): Card {
+  if (error) return ['Status unconfirmed', error, 'Unconfirmed', 'Unconfirmed', 'Check status'];
+  if (pending === 'stop') return ['Stopping rehearsal', 'Waiting for the saved status.', 'Stopping', 'Stopping', 'Closing'];
+  if (!view || (pending === 'start' && view.canStart)) {
+    return ['Reading review', 'Checking saved progress on this Mac.', 'Waiting', 'Waiting', 'Checking'];
+  }
+  if (view.held) return [
+    view.reportStatus ? 'Report saved · Lead review on hold' : 'Review on hold',
+    view.phase === 'approval' || view.phase === 'assigned'
+      ? 'No approval was recorded for this step. Stop this rehearsal before trying again.'
+      : 'No work will restart automatically. Stop this rehearsal before trying again.',
+    'On hold', view.reportStatus ? 'Report saved' : 'On hold', 'On hold',
+  ];
+  if (view.phase === 'stopped' && view.reportStatus) return [
+    'Stopped · Report saved', 'The findings are still here. The lead did not finish a recommendation.',
+    'Stopped', 'Report saved', 'Closed',
+  ];
+  if (view.needsFollowUp) return ['Follow-up needed', 'Check the saved report before continuing.', 'Needs review', 'Report saved', 'Follow-up'];
+  return cards[view.phase];
+}
+
+function Findings({ view }: { view: HelloReviewView }) {
+  return (
+    <div className="practice-results">
+      {view.issues.length > 0 && <ul aria-label="Saved findings">
+        {view.issues.map(issue => {
+          const overflow = issue.kind === 'respect-limit';
+          return (
+            <li key={issue.kind}>
+              <div className="practice-example" aria-hidden="true">
+                <span>{issue.sample}</span><span>→</span>
+                {overflow ? <strong>{'.'.repeat(issue.limit)}<em>{'.'.repeat(3 - issue.limit)}</em></strong> :
+                  <strong><em className="practice-cut">😀</em>...</strong>}
+              </div>
+              <div>
+                <b>{overflow ? 'The dots don’t fit' : 'An emoji breaks apart'}</b>
+                <p>{overflow ? 'Three dots exceed the limit of ' + issue.limit + '.' :
+                  'Shortening the text cuts an emoji in half.'}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>}
+      {view.summary && <details className="practice-advice">
+        <summary>Lead’s test notes
+          {view.reportStatus === 'findings' && !view.needsFollowUp &&
+            <span>Test each problem above, plus a label that fits exactly.</span>}
+        </summary>
+        <p>{view.summary}</p>
+      </details>}
+    </div>
+  );
 }
 
 export function HelloReviewPanel() {
   const [view, setView] = useState<HelloReviewView>();
-  const [running, setRunning] = useState(false);
+  const [pending, setPending] = useState<'start' | 'stop' | null>(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const generation = useRef(0);
+  const inFlight = useRef<'start' | 'stop' | null>(null);
 
+  // The engine owns progress. A poll never advances a step. Fence older
+  // responses synchronously, including a Start that settles after Stop.
   useEffect(() => {
     let mounted = true;
+    const ticket = generation.current;
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
         const saved = await window.dosai.helloReview.getSnapshot();
-        if (!mounted) return;
+        if (!mounted || ticket !== generation.current) return;
         setView(saved);
-        if (running || (saved.canStop && !saved.held)) timer = setTimeout(() => void read(), 200);
+        if (pending === 'start' || (saved.canStop && !saved.held) ||
+          (saved.phase === 'stopped' && !saved.canStart)) {
+          timer = setTimeout(() => void read(), 150);
+        }
       } catch {
-        if (mounted) setError('Could not read this review. Check its status before continuing.');
+        if (mounted && ticket === generation.current) setError('Could not read the saved review. Check its status before continuing.');
       }
     }
-    void read();
+    if (pending !== 'stop') void read();
     return () => { mounted = false; clearTimeout(timer); };
-  }, [running, refresh]);
+  }, [pending, refresh]);
 
   async function act(start: boolean) {
+    if (inFlight.current === 'stop' || (start && inFlight.current)) return;
+    const ticket = ++generation.current;
+    inFlight.current = start ? 'start' : 'stop';
+    setPending(inFlight.current);
     setError('');
-    if (start) setRunning(true);
     try {
       const saved = start ? await window.dosai.helloReview.start() : await window.dosai.helloReview.stop();
-      setView(saved);
+      if (ticket === generation.current) setView(saved);
     } catch {
-      setError(start ? 'Could not start this review.' : 'Stop is unconfirmed. Check the saved status.');
+      if (ticket === generation.current) setError(start ? 'Could not start this review.' : 'Stop is unconfirmed. Check the saved status.');
     } finally {
-      if (start) setRunning(false);
-      setRefresh(value => value + 1);
+      if (ticket === generation.current) {
+        generation.current++;
+        inFlight.current = null;
+        setPending(null);
+        setRefresh(value => value + 1);
+      }
     }
   }
 
-  const phase = view?.phase ?? 'idle';
-  const cursor = phase === 'complete' ? 3 : view?.reportStatus ? 2 :
-    ['assigned', 'reviewing'].includes(phase) ? 1 : 0;
-  const moving = view?.canStop && !view.held;
+  const [title, hint, lead, reviewer, caption] = describe(view, pending, error);
+  const current = error || (pending === 'start' && view?.canStart) ? undefined : view;
+  const stage = error ? 'error' : pending === 'stop' ? 'stopping' : current?.held ? 'held' :
+    current?.needsFollowUp ? 'follow-up' : current?.phase ?? 'loading';
+  const canStop = pending !== 'stop' && (view?.canStop || pending === 'start');
+  const steps = [
+    ['Lead approval', current?.leadApproved],
+    ['Reviewer approval', current?.reviewerApproved],
+    ['Report saved', !!current?.reportStatus],
+    ['Advice saved', !!current?.summary],
+  ] as const;
+  const next = steps.findIndex(([, done]) => !done);
+
   return (
-    <section className="hello-panel" aria-labelledby="hello-title">
+    <section className="hello-panel hello-practice" aria-labelledby="hello-title" data-phase={stage}>
       <header>
         <div>
-          <p className="hello-kicker">Offline simulation · No model calls · $0</p>
-          <h2 id="hello-title">Hello! · Button label review</h2>
+          <p className="hello-kicker">Hello! · Offline practice</p>
+          <h2 id="hello-title">Do the button labels fit?</h2>
+        </div>
+        <div className="practice-scope">Scripted on this Mac · No model calls · $0</div>
+      </header>
+      <PracticeScene stage={stage} caption={caption} leadName="Codex · Lead" lead={lead}
+        reviewerName="Gemma · Reviewer" reviewer={reviewer} />
+      <div className="practice-card">
+        <div role="status" aria-atomic="true">
+          <strong>{title}</strong>
+          {current?.reportStatus && <span className="practice-count">{current.findings} {current.findings === 1 ? 'finding' : 'findings'}
+            {current.reportStatus === 'incomplete' ? ' · Incomplete' : ''}</span>}
+          <p>{hint}</p>
         </div>
         <div className="actions">
-          <button className="primary" disabled={!view?.canStart || running || !!error}
-            onClick={() => void act(true)}>{view?.number ? 'New rehearsal' : 'Start rehearsal'}</button>
-          <button disabled={!view?.canStop && !running} onClick={() => void act(false)}>Stop review</button>
+          <button className="primary" disabled={!view?.canStart || !!pending || !!error}
+            hidden={!!canStop || pending === 'stop'} onClick={() => void act(true)}>
+            {view?.number ? 'New rehearsal' : 'Start rehearsal'}
+          </button>
+          <button className="practice-stop" hidden={!canStop && pending !== 'stop'}
+            disabled={!canStop} onClick={() => void act(false)}>Stop review</button>
+          {error && <button onClick={() => { setError(''); setRefresh(value => value + 1); }}>Check status</button>}
         </div>
-      </header>
-      <ol className="hello-path" aria-label="Review progress">
-        {stages.map(([name, job, path], index) => {
-          const done = index < cursor;
-          const active = index === cursor && moving;
-          return (
-            <li key={job} className={done ? 'done' : active ? 'current' : ''} aria-current={active ? 'step' : undefined}>
-              <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true">
-                <path d={done ? 'm4 12 5 5 11-11' : path} />
-              </svg>
-              <div><strong>{name}</strong><span>{job}{done ? ' · Done' : ''}</span></div>
-            </li>
-          );
+      </div>
+      <ol className="practice-steps" aria-label="Review progress">
+        {steps.map(([label, done], i) => {
+          const active = i === next && current?.canStop && !current.held && pending !== 'stop';
+          return <li key={label} className={done ? 'done' : ''} aria-current={active ? 'step' : undefined}>
+            <span aria-hidden="true">{done ? '✓' : i+1}</span>
+            <span className="practice-sr">{done ? 'Confirmed · ' : 'Pending · '}</span>{label}
+          </li>;
         })}
       </ol>
-      <div role="status" className="hello-status">
-        <strong>{view ? status(view) : 'Reading saved review'}</strong>
-        {view?.reportStatus && <span>{view.findings} {view.findings === 1 ? 'finding' : 'findings'}
-          {view.reportStatus === 'incomplete' ? ' · Incomplete' : ''}</span>}
-      </div>
-      {view?.summary && <p className="hello-summary">{view.summary}</p>}
-      {error && <div role="alert" className="error">{error}{' '}
-        <button onClick={() => { setError(''); setRefresh(value => value + 1); }}>Check status</button>
-      </div>}
+      {current?.reportStatus && <Findings view={current} />}
     </section>
   );
 }

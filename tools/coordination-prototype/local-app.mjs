@@ -93,7 +93,7 @@ async function start() {
   function publish(record) {
     const version = record ? JSON.stringify([
       record.phase, record.active, record.revision, record.notice, record.contextReceipts, record.leadInbox,
-      record.deliveryUnconfirmed, record.stopPending,
+      record.deliveryUnconfirmed, record.stopPending, record.waitingToResumeTask,
     ]) : 'unavailable';
     if (version !== lastPublished && !contents.isDestroyed() && contents.getURL() === page.href) {
       contents.send(channels.update, record);
@@ -101,15 +101,17 @@ async function start() {
     }
   }
   async function confirm(plan, digest, signal) {
-    if (roleBased && plan.mode === 'offline-lead-acknowledgment') {
+    const acknowledgesBoth = plan.mode === 'offline-lead-batch-acknowledgment';
+    if (roleBased && (acknowledgesBoth || plan.mode === 'offline-lead-acknowledgment')) {
       const labels = project.roleReview.profileLabels;
+      const findings = (plan.findings ?? [plan])
+        .map(({ reviewer, resultDigest }) => labels[reviewer] + ' · ' + resultDigest.slice(0, 12)).join('\n');
       const decision = await dialog.showMessageBox(window, {
         type: 'question', title: 'DOSAI lead inbox',
-        message: 'Acknowledge the finding from ' + labels[plan.reviewer] + '?',
-        detail: labels[plan.lead] + ' will read the pending findings and confirm receipt of this one only. ' +
-          'No change will be applied. This offline simulation costs $0.\n\nFinding ' +
-          plan.resultDigest.slice(0, 12) + ' · Plan ' + digest.slice(0, 12),
-        buttons: ['Cancel', 'Acknowledge'], defaultId: 0, cancelId: 0, signal,
+        message: acknowledgesBoth ? 'Confirm receipt of these 2 findings?' : 'Confirm receipt of this finding?',
+        detail: labels[plan.lead] + ' will record receipt of the listed findings. This offline simulation costs $0.\n\n' +
+          findings + '\n\nPlan ' + digest.slice(0, 12),
+        buttons: ['Cancel', 'Confirm receipt'], defaultId: 0, cancelId: 0, signal,
       });
       return decision.response === 1;
     }

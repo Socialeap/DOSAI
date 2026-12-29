@@ -33,6 +33,9 @@ const pairedHello = JSON.parse(
 const pairing = JSON.parse(
   await readFile(join(root, 'docs/architecture/renderer-authority-policy-v8.json'), 'utf8'),
 );
+const visitPractice = JSON.parse(
+  await readFile(join(root, 'docs/architecture/renderer-authority-policy-v9.json'), 'utf8'),
+);
 test('pairing accepts no endpoint, credentials or approval arguments', () => {
   assert.deepEqual(pairing, {
     schema_version: 8, supersedes: 'docs/architecture/renderer-authority-policy-v7.json',
@@ -50,6 +53,7 @@ const policy = {
       ...gemma.additional_allowed_calls,
       ...hello.additional_allowed_calls,
       ...pairedHello.additional_allowed_calls, ...pairing.additional_allowed_calls,
+      ...visitPractice.additional_allowed_calls,
     ],
   },
 };
@@ -155,8 +159,24 @@ test('Hello M1 operations expose no prompt, transport or approval input', () => 
   });
 });
 
+test('Visit preferences admits only fixed practice operations and a scoped findings request', () => {
+  assert.deepEqual(visitPractice, {
+    schema_version: 9,
+    supersedes: 'docs/architecture/renderer-authority-policy-v8.json',
+    accepted_adr: baseline.accepted_adr,
+    additional_allowed_calls: [
+      ...['getSnapshot', 'start', 'resume', 'stop'].map(method => ({
+        path: 'window.dosai.visitPractice.' + method, argument_count: 0,
+      })),
+      { path: 'window.dosai.visitPractice.acknowledge', argument_count: 1 },
+    ],
+  });
+});
+
 test('malicious renderer fixtures fail in every forbidden authority category', () => {
   const fixtures = [
+    ['arbitrary_ipc', 'window.dosai.visitPractice.resume({approved:true})'],
+    ['arbitrary_ipc', 'window.dosai.visitPractice.acknowledge(ids, {approved:true})'],
     ['arbitrary_ipc', 'window.dosai.helloReview.start({approved:true})'],
     ['arbitrary_ipc', 'window.dosai.helloReview.approve()'],
     ['arbitrary_ipc', 'window.dosai.helloReview.pairM1({host:1})'],

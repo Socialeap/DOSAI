@@ -70,7 +70,7 @@ if (!process.versions.electron) {
     assert.equal(win.webContents.getLastWebPreferences().contextIsolation, true);
     const read = script => win.webContents.executeJavaScript(script);
     assert.equal(await read('typeof require + "/" + typeof process'), 'undefined/undefined');
-    const panel = 'document.querySelector(".hello-panel")';
+    const panel = `document.querySelector('section[aria-labelledby="hello-title"]')`;
     async function waitFor(needle) {
       let text;
       for (let attempt = 0; attempt < 120; attempt++) {
@@ -192,19 +192,39 @@ if (!process.versions.electron) {
       assert.deepEqual(approvals, []);
       return;
     }
-    if (phase === 'restore-and-stop') assert.match(previous, /preserve valid Unicode/);
+    async function checkAdvice() {
+      assert.ok(await read(panel + ' .querySelector(".practice-advice summary") !== null'));
+      await read(panel + '.querySelector(".practice-advice summary").click()');
+      const advice = await waitFor('preserve valid Unicode');
+      assert.match(advice, /stay within the limit/);
+    }
+    if (phase === 'restore-and-stop') await checkAdvice();
+    const verifyCards = async (stage, checks, findings) => {
+      assert.equal(await read(panel + '.dataset.phase'), stage);
+      assert.equal(await read(panel + '.querySelectorAll(".practice-steps .done").length'), checks);
+      assert.equal(await read(panel + '.querySelectorAll(".practice-results li").length'), findings);
+      assert.equal(await read(panel + '.querySelectorAll(".practice-art").length'), 1);
+    };
+    if (phase === 'complete') await verifyCards('idle', 0, 0);
+    else await verifyCards('complete', 4, 2);
     await click(0);
     await waitFor('Assigning the review');
+    await verifyCards('assigning', 1, 0);
     await waitFor('Checking sample labels');
+    await verifyCards('reviewing', 2, 0);
     assert.match(await waitFor('Preparing recommendation'), /2 findings/);
+    await verifyCards('synthesizing', 3, 2);
     assert.deepEqual(approvals, ['Approve lead', 'Approve reviewer']);
     if (phase === 'complete') {
       const result = await waitFor(ready);
-      assert.match(result, /preserve valid Unicode/);
-      assert.match(result, /stay within the limit/);
+      await verifyCards('complete', 4, 2);
+      assert.match(result, /The dots don’t fit/);
+      assert.match(result, /An emoji breaks apart/);
+      await checkAdvice();
     } else {
       await click(1);
       assert.match(await waitFor(stopped), /2 findings/);
+      await verifyCards('stopped', 3, 2);
     }
   }
 }
