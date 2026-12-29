@@ -39,9 +39,9 @@ void app.whenReady().then(async () => {
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createMainWindow(app.isPackaged, shouldRecoverRenderer);
-    }
+    const [window] = BrowserWindow.getAllWindows();
+    if (window) window.show();
+    else void createMainWindow(app.isPackaged, shouldRecoverRenderer);
   });
 });
 

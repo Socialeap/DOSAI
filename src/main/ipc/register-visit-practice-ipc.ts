@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain, type MessageBoxOptions } from 'electron';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { VISIT_PRACTICE_IPC } from '../../contracts/ipc';
 import type { VisitFindingIds } from '../../contracts/visit-practice';
@@ -63,7 +64,12 @@ export function registerVisitPracticeIpc(isPackaged: boolean, userData: string):
         ...options, detail: options.detail + '\n\nPlan ' + digest.slice(0, 12),
         title: 'DOSAI · Visit preferences', type: 'question', defaultId: 0, cancelId: 0, noLink: true, signal,
       });
-      return response === 1 && !signal.aborted && focused(owner);
+      if (response !== 1 || signal.aborted) return false;
+      // macOS can deliver the sheet response before the parent is key again.
+      if (process.platform === 'darwin' && !focused(owner) && !owner.isDestroyed() && owner.isVisible()) {
+        await delay(150, undefined, { signal });
+      }
+      return !signal.aborted && focused(owner);
     });
     current = { owner, controller };
     const interrupt = () => { void controller.interrupt().catch(() => {}); };

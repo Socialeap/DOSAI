@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { join } from 'node:path';
 
 import { resolveDevelopmentRendererUrl } from '../development/renderer-url';
@@ -59,7 +59,13 @@ export async function createMainWindow(
       mainWindow.webContents.reload();
     }
   });
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    // Make the application active before showing its first key window on macOS.
+    const isMac = process.platform === 'darwin';
+    if (isMac) app.focus({ steal: true });
+    mainWindow.show();
+    if (isMac) mainWindow.focus();
+  });
 
   const developmentUrl = resolveDevelopmentRendererUrl(
     process.env.DOSAI_RENDERER_URL,
