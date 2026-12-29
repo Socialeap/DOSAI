@@ -70,7 +70,7 @@ if (!process.versions.electron) {
     assert.equal(win.webContents.getLastWebPreferences().contextIsolation, true);
     const read = script => win.webContents.executeJavaScript(script);
     assert.equal(await read('typeof require + "/" + typeof process'), 'undefined/undefined');
-    const panel = 'document.querySelector(".hello-panel")';
+    const panel = `document.querySelector('section[aria-labelledby="hello-title"]')`;
     async function waitFor(needle) {
       let text;
       for (let attempt = 0; attempt < 120; attempt++) {
