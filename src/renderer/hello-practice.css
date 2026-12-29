@@ -1,3 +1,5 @@
+.hello-artwork { position: absolute; pointer-events: none; }
+
 /* Local Hello! practice. These selectors never style the paired-Mac controls. */
 .hello-panel.hello-practice {
   --mint: #63f2cd;

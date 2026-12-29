@@ -2,6 +2,7 @@ import type { ReviewBridge } from './review-session';
 import type { HelloReviewBridge } from './hello-review';
 import type { RuntimeSnapshot } from './runtime';
 import type { TaggedHandoffBridge } from './tagged-handoff';
+import type { VisitPracticeBridge } from './visit-practice';
 
 export const APPLICATION_IPC = Object.freeze({
   getRuntimeSnapshot: 'dosai:runtime:get-snapshot',
@@ -40,6 +41,14 @@ export const HELLO_REVIEW_IPC = Object.freeze({
   stopM1: 'dosai:hello-review:stop-m1',
 } as const);
 
+export const VISIT_PRACTICE_IPC = Object.freeze({
+  getSnapshot: 'dosai:visit-practice:get-snapshot',
+  start: 'dosai:visit-practice:start',
+  resume: 'dosai:visit-practice:resume',
+  stop: 'dosai:visit-practice:stop',
+  acknowledge: 'dosai:visit-practice:acknowledge',
+} as const);
+
 export interface RuntimeBridge {
   getSnapshot(): Promise<RuntimeSnapshot>;
 }
@@ -49,4 +58,5 @@ export interface DosaiBridge {
   readonly runtime: RuntimeBridge;
   readonly review: ReviewBridge;
   readonly taggedHandoff: TaggedHandoffBridge;
+  readonly visitPractice: VisitPracticeBridge;
 }

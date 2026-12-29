@@ -2,9 +2,9 @@ import { memo } from 'react';
 
 // Reuse the offline wizard's original artwork as static, local SVG. The scene
 // never loads an image, script, model response or external document.
-export const HelloScene = memo(function HelloScene() {
+export const HelloArtwork = memo(function HelloArtwork() {
   return (
-    <svg className="practice-art" viewBox="0 -18 1080 325" aria-hidden="true">
+    <svg className="hello-artwork" width="0" height="0" aria-hidden="true">
       <defs>
         <radialGradient id="teal">
           <stop stopColor="#18edc2" stopOpacity=".39"/>
@@ -75,51 +75,61 @@ export const HelloScene = memo(function HelloScene() {
         <linearGradient id="deep" x2=".4" y2="1"><stop stopColor="#321592"/><stop offset=".52" stopColor="#5231d4"/><stop offset="1" stopColor="#aa7bff"/></linearGradient>
         <linearGradient id="shard" x1="1" x2=".32" y2="1"><stop stopColor="#fbcaff"/><stop offset=".5" stopColor="#cb86ff"/><stop offset="1" stopColor="#5c1fde"/></linearGradient>
         <path id="star" d="M0-6Q.5-.5 6 0 .5.5 0 6-.5.5-6 0-.5-.5 0-6Z" fill="currentColor"/>
+        <g id="hello-players">
+          <g className="lead-art" transform="translate(230 223)" color="#57ffcd">
+            <use href="#base"/>
+            <ellipse rx="108" ry="16" cy="-12" fill="url(#teal)"/>
+            <path d="M-70-16-95-96H95L70-16Q0 12-70-16" fill="currentColor" opacity=".1" filter="url(#smudge)"/>
+            <use href="#tile" y="-91" opacity=".78"/>
+            <use href="#facet" y="-94" fill="#0b554d" opacity=".8"/>
+            <use href="#tile" y="-121" opacity=".9"/>
+            <use href="#facet" y="-123" fill="#093e42" opacity=".69"/>
+            <use href="#tile" y="-151"/>
+            <path d="M-91-157-15-195Q-1-202 15-195L71-167Q13-182-61-129L-91-144Q-102-151-91-157" fill="#efffff" opacity=".24"/>
+            <g transform="matrix(1.15 -.57 1.15 .57 -40 -151)" fill="url(#inlay)">
+              <path d="M2 4h15a14 14 0 0 1 0 28H2l4.4-6H17a8 8 0 0 0 0-16H6.4Z"/>
+              <path d="M3 15h14a3 3 0 1 1 0 6H3l2.2-3Z"/>
+            </g>
+            <g color="#efffff"><use href="#star" x="-86" y="-159"/><use href="#star" x="71" y="-138"/></g>
+          </g>
+          <g className="reviewer-art" transform="translate(850 223)" color="#b28aff">
+            <use href="#base"/>
+            <ellipse rx="83" ry="23" cy="-9" fill="url(#iris)"/>
+            <ellipse rx="28" ry="7" cy="-12" fill="#d3acff" filter="url(#bloom)"/>
+            <g transform="translate(0 -121)" strokeLinejoin="round">
+              <path d="M0-99 83-12 78 17 0 91-78 17-83-12Z" fill="#ab83ff" filter="url(#smudge)" opacity=".42"/>
+              <g stroke="#e9d6ff" strokeOpacity=".56" strokeWidth=".78">
+                <path d="M0-99-83-12-26-27Z" fill="url(#lilac)"/>
+                <path d="M0-99-26-27 25-29Z" fill="url(#prism)"/>
+                <path d="M0-99 25-29 83-12Z" fill="url(#violet)"/>
+                <path d="m-83-12 57-15-22 47-30-3Z" fill="url(#shard)"/>
+                <path d="M-26-27 0 41 25-29Z" fill="url(#lilac)"/>
+                <path d="M-26-27-48 20 0 41Z" fill="url(#violet)"/>
+                <path d="M25-29 0 41 48 20Z" fill="url(#shard)"/>
+                <path d="M25-29 83-12 78 17 48 20Z" fill="url(#deep)"/>
+                <path d="M-78 17 0 91-48 20Z" fill="url(#deep)"/>
+                <path d="M-48 20 0 91V41Z" fill="url(#prism)"/>
+                <path d="M0 41V91L48 20Z" fill="url(#deep)"/>
+                <path d="M48 20 0 91 78 17Z" fill="url(#violet)"/>
+              </g>
+              <path d="M-1-97-26-27-70-16ZM-26-27 0 41-10-18 25-29Z" fill="#fff" opacity=".35"/>
+              <path d="m-83-12 57-15 51-2 58 17M0-99-26-27 0 41 25-29" stroke="#f4dcff" strokeWidth="1.45" fill="none" opacity=".9"/>
+              <path d="M0-99 83-12 78 17 0 91-78 17-83-12Z" stroke="#eadcff" strokeWidth="1.5" fill="none"/>
+              <g color="white"><use href="#star" transform="translate(-26 -27) scale(1.8)"/><use href="#star" x="25" y="-29"/><use href="#star" x="0" y="41"/></g>
+            </g>
+          </g>
+        </g>
       </defs>
+    </svg>
+  );
+});
+
+export const HelloScene = memo(function HelloScene() {
+  return (
+    <svg className="practice-art" viewBox="0 -18 1080 325" aria-hidden="true">
       <ellipse cx="230" cy="177" rx="281" ry="231" fill="url(#teal)"/>
       <ellipse cx="850" cy="175" rx="282" ry="235" fill="url(#iris)"/>
-      <g className="lead-art" transform="translate(230 223)" color="#57ffcd">
-        <use href="#base"/>
-        <ellipse rx="108" ry="16" cy="-12" fill="url(#teal)"/>
-        <path d="M-70-16-95-96H95L70-16Q0 12-70-16" fill="currentColor" opacity=".1" filter="url(#smudge)"/>
-        <use href="#tile" y="-91" opacity=".78"/>
-        <use href="#facet" y="-94" fill="#0b554d" opacity=".8"/>
-        <use href="#tile" y="-121" opacity=".9"/>
-        <use href="#facet" y="-123" fill="#093e42" opacity=".69"/>
-        <use href="#tile" y="-151"/>
-        <path d="M-91-157-15-195Q-1-202 15-195L71-167Q13-182-61-129L-91-144Q-102-151-91-157" fill="#efffff" opacity=".24"/>
-        <g transform="matrix(1.15 -.57 1.15 .57 -40 -151)" fill="url(#inlay)">
-          <path d="M2 4h15a14 14 0 0 1 0 28H2l4.4-6H17a8 8 0 0 0 0-16H6.4Z"/>
-          <path d="M3 15h14a3 3 0 1 1 0 6H3l2.2-3Z"/>
-        </g>
-        <g color="#efffff"><use href="#star" x="-86" y="-159"/><use href="#star" x="71" y="-138"/></g>
-      </g>
-      <g className="reviewer-art" transform="translate(850 223)" color="#b28aff">
-        <use href="#base"/>
-        <ellipse rx="83" ry="23" cy="-9" fill="url(#iris)"/>
-        <ellipse rx="28" ry="7" cy="-12" fill="#d3acff" filter="url(#bloom)"/>
-        <g transform="translate(0 -121)" strokeLinejoin="round">
-          <path d="M0-99 83-12 78 17 0 91-78 17-83-12Z" fill="#ab83ff" filter="url(#smudge)" opacity=".42"/>
-          <g stroke="#e9d6ff" strokeOpacity=".56" strokeWidth=".78">
-            <path d="M0-99-83-12-26-27Z" fill="url(#lilac)"/>
-            <path d="M0-99-26-27 25-29Z" fill="url(#prism)"/>
-            <path d="M0-99 25-29 83-12Z" fill="url(#violet)"/>
-            <path d="m-83-12 57-15-22 47-30-3Z" fill="url(#shard)"/>
-            <path d="M-26-27 0 41 25-29Z" fill="url(#lilac)"/>
-            <path d="M-26-27-48 20 0 41Z" fill="url(#violet)"/>
-            <path d="M25-29 0 41 48 20Z" fill="url(#shard)"/>
-            <path d="M25-29 83-12 78 17 48 20Z" fill="url(#deep)"/>
-            <path d="M-78 17 0 91-48 20Z" fill="url(#deep)"/>
-            <path d="M-48 20 0 91V41Z" fill="url(#prism)"/>
-            <path d="M0 41V91L48 20Z" fill="url(#deep)"/>
-            <path d="M48 20 0 91 78 17Z" fill="url(#violet)"/>
-          </g>
-          <path d="M-1-97-26-27-70-16ZM-26-27 0 41-10-18 25-29Z" fill="#fff" opacity=".35"/>
-          <path d="m-83-12 57-15 51-2 58 17M0-99-26-27 0 41 25-29" stroke="#f4dcff" strokeWidth="1.45" fill="none" opacity=".9"/>
-          <path d="M0-99 83-12 78 17 0 91-78 17-83-12Z" stroke="#eadcff" strokeWidth="1.5" fill="none"/>
-          <g color="white"><use href="#star" transform="translate(-26 -27) scale(1.8)"/><use href="#star" x="25" y="-29"/><use href="#star" x="0" y="41"/></g>
-        </g>
-      </g>
+      <use href="#hello-players" />
     </svg>
   );
 });

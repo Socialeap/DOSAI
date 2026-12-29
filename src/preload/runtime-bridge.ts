@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 
-import { APPLICATION_IPC, HELLO_REVIEW_IPC, TAGGED_HANDOFF_IPC, type DosaiBridge } from '../contracts/ipc';
+import { APPLICATION_IPC, HELLO_REVIEW_IPC, TAGGED_HANDOFF_IPC, VISIT_PRACTICE_IPC, type DosaiBridge } from '../contracts/ipc';
+import type { VisitFindingIds } from '../contracts/visit-practice';
 import { createReviewBridge } from './review-bridge';
 
 export function createRuntimeBridge(): DosaiBridge {
@@ -21,6 +22,16 @@ export function createRuntimeBridge(): DosaiBridge {
       resume: noArgumentChannel(TAGGED_HANDOFF_IPC.resume),
       stop: noArgumentChannel(TAGGED_HANDOFF_IPC.stop),
     }),
+    visitPractice: Object.freeze({
+      getSnapshot: noArgumentChannel(VISIT_PRACTICE_IPC.getSnapshot),
+      start: noArgumentChannel(VISIT_PRACTICE_IPC.start),
+      resume: noArgumentChannel(VISIT_PRACTICE_IPC.resume),
+      stop: noArgumentChannel(VISIT_PRACTICE_IPC.stop),
+      acknowledge: (findings: VisitFindingIds, ...extra: unknown[]) => {
+        if (extra.length !== 0) return Promise.reject(new TypeError('Unexpected Visit preferences arguments'));
+        return ipcRenderer.invoke(VISIT_PRACTICE_IPC.acknowledge, findings);
+      },
+    }),
     runtime: Object.freeze({
       getSnapshot: (...arguments_: unknown[]) => {
         if (arguments_.length !== 0) {
@@ -34,7 +45,8 @@ export function createRuntimeBridge(): DosaiBridge {
 }
 
 function noArgumentChannel(channel: (typeof TAGGED_HANDOFF_IPC)[keyof typeof TAGGED_HANDOFF_IPC] |
-  (typeof HELLO_REVIEW_IPC)[keyof typeof HELLO_REVIEW_IPC]) {
+  (typeof HELLO_REVIEW_IPC)[keyof typeof HELLO_REVIEW_IPC] |
+  Exclude<(typeof VISIT_PRACTICE_IPC)[keyof typeof VISIT_PRACTICE_IPC], typeof VISIT_PRACTICE_IPC.acknowledge>) {
   return (...args: unknown[]) => {
     if (args.length !== 0) return Promise.reject(new TypeError('This operation accepts no arguments'));
     return ipcRenderer.invoke(channel);

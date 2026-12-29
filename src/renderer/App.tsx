@@ -11,6 +11,8 @@ import { createReviewSummary } from './review-summary';
 import { TaggedHandoffPanel } from './TaggedHandoffPanel';
 import { GemmaFixturePanel } from './GemmaFixturePanel';
 import { HelloReviewPanel } from './HelloReviewPanel';
+import { HelloArtwork } from './HelloScene';
+import { VisitPracticePanel } from './VisitPracticePanel';
 import { HelloM1Panel } from './HelloM1Panel';
 
 const STATUS: Record<ReviewStatus | SavedReviewResult['status'], string> = {
@@ -160,11 +162,13 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
 
   return (
     <div className="app-shell">
+      <HelloArtwork />
       <header className="titlebar">
         <h1>DOSAI</h1>
         <div className="shell-state"><span className="status-dot" aria-hidden="true" />Local review</div>
       </header>
       <main className="workspace">
+        <VisitPracticePanel />
         <HelloReviewPanel />
         <HelloM1Panel />
         <TaggedHandoffPanel />
