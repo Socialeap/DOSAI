@@ -80,13 +80,23 @@ if (!process.versions.electron) {
       }
       assert.fail('Waiting for ' + needle + ' in ' + text);
     }
-    const click = async index => {
-      assert.ok(win.isFocused());
-      await read(panel + '.querySelectorAll("button")[' + index + '].click()');
-    };
-    app.focus({ steal: true });
-    win.show();
-    win.focus();
+    async function clickFocused(label, script) {
+      // A DOM click cannot activate a macOS window like a native click can.
+      // Wait for the app's own window to show, then activate it before input.
+      for (let attempt = 0; attempt < 40 && !win.isVisible(); attempt++) await delay(25);
+      assert.ok(win.isVisible(), 'DOSAI window did not show before ' + label);
+      const needsActivation = !win.isFocused();
+      if (needsActivation) {
+        app.focus({ steal: true });
+        win.focus();
+        for (let attempt = 0; attempt < 40 && !win.isFocused(); attempt++) await delay(25);
+      }
+      assert.ok(win.isFocused(), 'DOSAI window was not focused before ' + label);
+      if (needsActivation) console.log('QA reactivated DOSAI before ' + label);
+      await read(script);
+    }
+    const click = index => clickFocused('Hello action ' + index,
+      panel + '.querySelectorAll("button")[' + index + '].click()');
     if (phase.startsWith('m1-')) {
       // The unpackaged test process is the inert operator. No network or worker.
       const { openM1Store } = await import('../../src/main/hello-review/m1-store.mjs');
@@ -100,8 +110,7 @@ if (!process.versions.electron) {
         assert.fail('Missing dashboard state ' + needle);
       }
       async function press(label) {
-        assert.ok(win.isFocused());
-        await read('[...' + m1 + '.querySelectorAll("button")].find(b => !b.disabled && b.innerText === ' +
+        await clickFocused(label, '[...' + m1 + '.querySelectorAll("button")].find(b => !b.disabled && b.innerText === ' +
           JSON.stringify(label) + ').click()');
       }
       const deliveryId = () => read(m1 + '.querySelector("[data-lead-delivery]")?.dataset.leadDelivery ?? null');
