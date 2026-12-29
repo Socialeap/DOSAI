@@ -503,11 +503,10 @@ test('one lead inbox combines two results after approved Resume and remembers ea
   const project = reopenPair(t, fixture);
   let observe;
   const review = reviewModule.createRoleBasedFixtureReview(project, state => observe(state), { confirm });
-  let clicked;
   const { nodes } = mountDashboard({ dosaiProject: {
     async view() { return review.view(); },
     subscribe(receive) { observe = receive; },
-    acknowledge(id) { return clicked = review.acknowledge(id); },
+    acknowledge(id) { return review.acknowledge(id); },
   } });
   await setImmediate();
   assert.deepEqual(project.snapshot(), fixture.checkpoint);
@@ -533,9 +532,10 @@ test('one lead inbox combines two results after approved Resume and remembers ea
   assert.equal((await review.acknowledge(first.deliveryId)).notice, 'Acknowledgment declined');
   assert.deepEqual(project.snapshot().leadInbox, saved.leadInbox);
   allow = true;
-  nodes.get('ack-review').trigger('click');
-  await clicked;
+  await review.acknowledge(first.deliveryId);
+  assert.equal(nodes.get('ack-both').hidden, true);
   assert.equal(nodes.get('ack-review').hidden, true);
+  assert.equal(nodes.get('ack-test').hidden, false);
   assert.equal(nodes.get('ack-test').disabled, false);
   assert.equal(nodes.get('project-revision').textContent, '1 pending');
   const plan = plans.at(-1);
@@ -570,6 +570,71 @@ test('one lead inbox combines two results after approved Resume and remembers ea
   assert.deepEqual(final.contextReceipts, saved.contextReceipts);
   assert.deepEqual(final.tasks, saved.tasks);
   assert.deepEqual(final.leadInbox.items, [first, second].map(item => ({ ...item, acknowledged: true })));
+});
+
+test('the inbox card acknowledges exactly both saved findings with one scoped confirmation', async t => {
+  const fixture = interruptedPair(t);
+  fixture.close();
+  const project = reopenPair(t, fixture);
+  const plans = [];
+  let allowReceipt = false;
+  let render;
+  let clicked;
+  const review = reviewModule.createRoleBasedFixtureReview(project, state => render(state), {
+    confirm(plan) {
+      plans.push(plan);
+      return plan.mode === 'offline-local-mcp-resume' || allowReceipt;
+    },
+  });
+  const { nodes } = mountDashboard({ dosaiProject: {
+    view: async () => review.view(),
+    subscribe(receive) { render = receive; },
+    acknowledge(selection) { return clicked = review.acknowledge(selection); },
+  } });
+  await setImmediate();
+  const button = nodes.get('ack-both');
+  assert.equal(button.hidden, true);
+  const ready = await review.resume();
+  assert.equal(ready.phase, 'complete', ready.notice);
+  assert.equal(ready.leadInbox.pending, 2);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(nodes.get('ack-review').hidden, true);
+  assert.equal(nodes.get('ack-test').hidden, true);
+  const findings = ready.leadInbox.items.map(({ reviewer, deliveryId, resultDigest }) => ({ reviewer, deliveryId, resultDigest }));
+  const deliveryIds = findings.map(item => item.deliveryId);
+  for (const selection of [[deliveryIds[0]], [deliveryIds[0], deliveryIds[0]], [deliveryIds[0], 'wrong-project']]) {
+    assert.equal((await review.acknowledge(selection)).leadInbox.pending, 2);
+  }
+  assert.equal(plans.length, 1);
+
+  button.trigger('click');
+  assert.equal((await clicked).notice, 'Acknowledgment declined');
+  assert.deepEqual(project.snapshot().leadInbox, ready.leadInbox);
+  allowReceipt = true;
+  button.trigger('click');
+  assert.equal(button.disabled, true);
+  await review.acknowledge(deliveryIds);
+  const complete = await clicked;
+  assert.equal(complete.leadInbox.pending, 0);
+  assert.equal(button.hidden, true);
+  assert.equal(nodes.get('project-revision').textContent, '0 pending');
+  assert.deepEqual(plans.map(plan => plan.mode), [
+    'offline-local-mcp-resume', 'offline-lead-batch-acknowledgment', 'offline-lead-batch-acknowledgment',
+  ]);
+  const plan = plans.at(-1);
+  assert.deepEqual(plan.findings, findings);
+  assert.equal(plan.lead, ready.roles.lead);
+  assert.equal(plan.externalCostLimitCents, 0);
+  assert.notEqual(plan.attemptId, plans.at(-2).attemptId);
+  assert.deepEqual(complete.events, ready.events);
+  assert.deepEqual(complete.contextReceipts, ready.contextReceipts);
+
+  const reopened = reopenPair(t, fixture);
+  const restored = reviewModule.createRoleBasedFixtureReview(reopened, () => {}, { confirm: assert.fail });
+  assert.deepEqual(reopened.snapshot().leadInbox, complete.leadInbox);
+  assert.equal((await restored.acknowledge(deliveryIds)).leadInbox.pending, 0);
+  assert.deepEqual((await restored.resume()).events, ready.events);
 });
 
 test('a lead gets a single combined read only after both results and no implicit acknowledgment', t => {
@@ -652,6 +717,44 @@ test('lead acknowledgment is scoped to an exact read, session, claim, generation
   await otherReview.run();
   assert.throws(() => brokerModule.createRoleReviewBroker(other.project, options), /admitted/i);
   assert.equal((await otherReview.acknowledge(first.deliveryId)).leadInbox.pending, 2);
+});
+
+test('a scoped pair requires its read receipt, rolls back both rows on failure, and cannot acknowledge after Stop', async t => {
+  const fixture = fresh(t, twoReviewerConfig());
+  const { project } = fixture;
+  const review = reviewModule.createRoleBasedFixtureReview(project, () => {}, { confirm: approved });
+  const saved = await review.run();
+  assert.equal(saved.phase, 'complete', saved.notice);
+  const findings = saved.leadInbox.items.map(({ deliveryId, resultDigest }) => ({ deliveryId, resultDigest }));
+  const deliveryIds = findings.map(item => item.deliveryId);
+  const release = project.claimExecution();
+  t.after(release);
+  const broker = brokerModule.createRoleReviewBroker(project, { acknowledgeBatch: findings });
+  assert.throws(() => broker.bind(saved.roles.review), /lead endpoint/i);
+  const lead = broker.bind(saved.roles.lead);
+  const { generation, acknowledgeIds } = lead.call('dosai_read_inbox', {});
+  assert.deepEqual(acknowledgeIds, deliveryIds);
+  const acknowledge = 'dosai_acknowledge_findings';
+  const args = { findings, generation };
+  assert.throws(() => lead.call(acknowledge, args), /rejected/i);
+  lead.call('dosai_confirm_inbox', { generation });
+  for (const change of [
+    { generation: '0'.repeat(32) }, { findings: [findings[0]] }, { findings: [findings[0], findings[0]] },
+    { findings: [findings[0], { ...findings[1], resultDigest: findings[0].resultDigest }] },
+  ]) assert.throws(() => lead.call(acknowledge, { ...args, ...change }), /rejected/i);
+  assert.deepEqual(project.snapshot().leadInbox, saved.leadInbox);
+
+  const db = new DatabaseSync(fixture.path);
+  t.after(() => db.close());
+  db.exec(`CREATE TRIGGER refuse_second BEFORE UPDATE OF acknowledged_generation ON lead_delivery
+    WHEN (SELECT COUNT(*) FROM lead_delivery WHERE acknowledged_generation IS NOT NULL) = 1
+    BEGIN SELECT RAISE(ABORT, 'forced second acknowledgment failure'); END`);
+  assert.throws(() => lead.call(acknowledge, args), /forced second acknowledgment failure/);
+  assert.deepEqual(project.snapshot().leadInbox, saved.leadInbox);
+  db.exec('DROP TRIGGER refuse_second');
+  assert.equal(reopenPair(t, fixture).stop().phase, 'stopped');
+  assert.throws(() => lead.call(acknowledge, args), /rejected/i);
+  assert.deepEqual(reopenPair(t, fixture).snapshot().leadInbox, saved.leadInbox);
 });
 
 test('Stop revokes an already read lead packet, leaves both findings intact and persists after reopen', async t => {

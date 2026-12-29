@@ -67,12 +67,13 @@ test('reordered progress, duplicate assignment and duplicate result cannot add a
   assert.deepEqual(project.snapshot(), saved);
 });
 
-test('disconnect after packet delivery survives relaunch as a visible hold, with no reissue or stale confirmation', async t => {
+test('disconnect during grouped delivery survives relaunch as a hold without reissue or stale confirmation', async t => {
   const { project, open, close, path } = fixture(t);
   const saved = await complete(project);
-  const { deliveryId } = saved.leadInbox.items[0];
+  const findings = saved.leadInbox.items.map(({ deliveryId, resultDigest }) => ({ deliveryId, resultDigest }));
+  const deliveryIds = findings.map(item => item.deliveryId);
   const release = project.claimExecution();
-  const broker = createRoleReviewBroker(project, { acknowledgeId: deliveryId });
+  const broker = createRoleReviewBroker(project, { acknowledgeBatch: findings });
   const lead = broker.bind(saved.roles.lead);
   const confirm = generation => lead.call('dosai_confirm_inbox', { generation });
   assert.throws(() => confirm('0'.repeat(32)));
@@ -92,11 +93,12 @@ test('disconnect after packet delivery survives relaunch as a visible hold, with
   assert.match(nodes.get('session-status').textContent, /delivery unconfirmed/i);
   assert.equal(nodes.get('ack-test').disabled, true);
   assert.equal(nodes.get('ack-review').disabled, true);
+  assert.equal(nodes.get('ack-both').disabled, true);
   assert.equal(nodes.get('stop').disabled, false);
-  assert.throws(() => createRoleReviewBroker(next, { acknowledgeId: deliveryId }));
+  assert.throws(() => createRoleReviewBroker(next, { acknowledgeBatch: findings }));
   await review.run();
   await review.resume();
-  await review.acknowledge(deliveryId);
+  await review.acknowledge(deliveryIds);
   assert.equal(review.view().deliveryUnconfirmed, true);
   assert.deepEqual(next.snapshot().events, saved.events);
   assert.deepEqual(next.snapshot().contextReceipts, saved.contextReceipts);

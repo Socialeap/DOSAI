@@ -153,7 +153,7 @@ select {
 .project-board input { margin: 3px 0 0; accent-color: var(--lead); }
 .project-board p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .finding { display: grid; justify-items: end; gap: 6px; }
-.finding button { padding: 6px 10px; font-size: .8rem; color: var(--lead); }
+.finding button, #ack-both { padding: 6px 10px; font-size: .8rem; color: var(--lead); }
 .finding span[data-acknowledged="true"] { color: var(--lead); }
 [data-mode="project"] .title-row { margin: 24px 0 18px; }
 [data-mode="project"] .graph { padding: clamp(12px, 3vw, 26px); }

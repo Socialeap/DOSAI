@@ -216,6 +216,11 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
 
   async function continueReview(current, checkpoint, plan, action, continueFixture) {
     const { signal } = current.controller;
+    const findings = plan.findings ?? (plan.deliveryId ? [plan] : []);
+    function acknowledgmentSaved(saved) {
+      return findings.every(({ deliveryId, resultDigest }) => saved.leadInbox?.items.some(item =>
+        item.deliveryId === deliveryId && item.resultDigest === resultDigest && item.acknowledged));
+    }
     function requireCheckpoint() {
       const saved = project.snapshot();
       if (digest(saved) !== plan.checkpointDigest ||
@@ -240,6 +245,7 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       requireCheckpoint();
       const broker = createRoleReviewBroker(project, {
         lifetimeMs: 12_000, resumeTask: plan.task, acknowledgeId: plan.deliveryId,
+        acknowledgeBatch: plan.findings,
       });
       current.broker = broker;
       notice = undefined;
@@ -247,14 +253,13 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       await continueFixture(broker, { signal, publish: () => publish(view()) });
       const saved = project.snapshot();
       if (saved.phase !== 'complete' || saved.events.length !== checkpoint.events.length + (plan.task ? 1 : 0) ||
-          (plan.deliveryId && !saved.leadInbox.items.some(item => item.deliveryId === plan.deliveryId && item.acknowledged)) ||
+          !acknowledgmentSaved(saved) ||
           digest(saved.contextReceipts) !== digest(checkpoint.contextReceipts)) {
         throw new Error('The fixture did not finish the approved assignment.');
       }
     } catch {
       if (!signal.aborted) {
-        const committed = plan.deliveryId && project.snapshot().leadInbox.items.some(item =>
-          item.deliveryId === plan.deliveryId && item.resultDigest === plan.resultDigest && item.acknowledged);
+        const committed = findings.length > 0 && acknowledgmentSaved(project.snapshot());
         notice = committed ? 'Acknowledgment saved. The lead connection closed unexpectedly.' : action + ' blocked';
       }
     } finally {
@@ -291,14 +296,21 @@ function createReview(project, publish, { confirm, execute, roles, reviewerModel
       (broker, options) => runLocalMcpFixtureResume(broker, roles[task], task, options)));
   }
 
-  async function acknowledge(deliveryId) {
+  async function acknowledge(selection) {
     const saved = project.snapshot();
-    const item = saved.leadInbox.items.find(entry => entry.deliveryId === deliveryId);
     if (attempt || stopPending || saved.deliveryUnconfirmed || saved.legacyInbox ||
-        saved.phase !== 'complete' || !item || item.acknowledged) return view(saved);
+        saved.phase !== 'complete' || !saved.leadInbox?.pending) return view(saved);
+    const pending = saved.leadInbox.items.filter(item => !item.acknowledged);
+    const batch = Array.isArray(selection);
+    if (batch && (selection.length !== 2 || pending.length !== 2 ||
+        !pending.every(item => selection.includes(item.deliveryId)))) return view(saved);
+    const items = batch ? pending : pending.filter(item => item.deliveryId === selection);
+    if (!items.length) return view(saved);
+    const findings = items.map(({ reviewer, deliveryId, resultDigest }) => Object.freeze({ reviewer, deliveryId, resultDigest }));
+    const mode = batch ? 'offline-lead-batch-acknowledgment' : 'offline-lead-acknowledgment';
     const plan = Object.freeze({
-      version: 1, mode: 'offline-lead-acknowledgment', attemptId: randomUUID(),
-      lead: roles.lead, reviewer: item.reviewer, deliveryId, resultDigest: item.resultDigest,
+      version: 1, mode, attemptId: randomUUID(), lead: roles.lead,
+      ...(batch ? { findings: Object.freeze(findings) } : findings[0]),
       checkpointDigest: digest(saved), configurationDigest: roleReview.configurationDigest, externalCostLimitCents: 0,
     });
     return startAttempt(current => continueReview(current, saved, plan, 'Acknowledgment',

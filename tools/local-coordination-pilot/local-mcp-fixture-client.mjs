@@ -58,10 +58,18 @@ try {
   process.send('{"jsonrpc":"2.0","method":"notifications/initialized"}');
   const role = process.argv[2];
   if (role === 'inbox-lead') {
-    const { items, generation, acknowledgeId } = await receiveFindings();
-    const { deliveryId, resultDigest } = items.find(item => item.deliveryId === acknowledgeId);
-    assert.deepEqual(await invoke('dosai_acknowledge_result', { deliveryId, resultDigest, generation }),
-      { deliveryId, acknowledged: true });
+    const { items, generation, acknowledgeId, acknowledgeIds } = await receiveFindings();
+    if (acknowledgeIds) {
+      assert.equal(items.length, 2);
+      assert.deepEqual(items.map(item => item.deliveryId), acknowledgeIds);
+      const findings = items.map(({ deliveryId, resultDigest }) => ({ deliveryId, resultDigest }));
+      assert.deepEqual(await invoke('dosai_acknowledge_findings', { findings, generation }),
+        { deliveryIds: acknowledgeIds, acknowledged: true });
+    } else {
+      const { deliveryId, resultDigest } = items.find(item => item.deliveryId === acknowledgeId);
+      assert.deepEqual(await invoke('dosai_acknowledge_result', { deliveryId, resultDigest, generation }),
+        { deliveryId, acknowledged: true });
+    }
   } else if (role === 'lead' || role === 'paired-lead') {
     const assignments = role === 'paired-lead' ? [{ task: 'review' }, { task: 'test' }] : [{}];
     const combined = role === 'paired-lead' &&

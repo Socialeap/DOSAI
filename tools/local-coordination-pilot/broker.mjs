@@ -68,6 +68,17 @@ const ackTool = {
     deliveryId: { type: 'string' }, resultDigest: { type: 'string' }, generation: { type: 'string' },
   }, ['deliveryId', 'resultDigest', 'generation']),
 };
+const batchAckTool = {
+  name: 'dosai_acknowledge_findings', description: 'Acknowledge both approved findings from this inbox read together.',
+  inputSchema: objectSchema({
+    findings: {
+      type: 'array', minItems: 2, maxItems: 2, items: objectSchema({
+        deliveryId: { type: 'string' }, resultDigest: { type: 'string' },
+      }, ['deliveryId', 'resultDigest']),
+    },
+    generation: { type: 'string' },
+  }, ['findings', 'generation']),
+};
 
 function leadTools(paired) {
   const properties = paired ? { task: { enum: ['review', 'test'] } } : {};
@@ -109,6 +120,12 @@ export function pilotRoles(reviewer = 'claude') {
 function keysAre(value, expected) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
+}
+
+function sameFindings(findings, expected) {
+  return Array.isArray(findings) && findings.length === expected.length &&
+    expected.every(({ deliveryId, resultDigest }, index) =>
+      findings[index]?.deliveryId === deliveryId && findings[index].resultDigest === resultDigest);
 }
 
 function requireScope(saved, roles, taskIds) {
@@ -166,24 +183,30 @@ export function resumableRoleReviewTask(project, saved) {
   return undefined;
 }
 
-export function createRoleReviewBroker(project, { clock, lifetimeMs, resumeTask, acknowledgeId } = {}) {
+export function createRoleReviewBroker(project, options = {}) {
   if (project.mode !== 'role-review' || !project.roleReview) {
     throw new Error('A dedicated role review project is required.');
   }
-  return createFixtureBroker(project, project.roleReview.roles, { clock, lifetimeMs, resumeTask, acknowledgeId });
+  return createFixtureBroker(project, project.roleReview.roles, options);
 }
 
-function createFixtureBroker(project, roles, { clock = () => performance.now(), lifetimeMs = 120_000, resumeTask, acknowledgeId }) {
+function createFixtureBroker(project, roles, {
+  clock = () => performance.now(), lifetimeMs = 120_000, resumeTask, acknowledgeId, acknowledgeBatch,
+}) {
   const roleReview = project.mode === 'role-review';
   const paired = roleReview && roles.test !== undefined;
   const leadMayReadResult = project.mode === 'local-mcp-review' || roleReview;
   const taskIds = paired ? ['review', 'test'] : ['review'];
   const initial = project.snapshot();
   requireScope(initial, roles, taskIds);
-  const inboxOnly = acknowledgeId !== undefined;
+  const batchRequested = acknowledgeBatch !== undefined;
+  const inboxOnly = acknowledgeId !== undefined || batchRequested;
+  const pending = initial.leadInbox?.items.filter(item => !item.acknowledged) ?? [];
+  const batch = batchRequested && pending.length === 2 && sameFindings(acknowledgeBatch, pending) ? pending : undefined;
+  const acknowledgmentAdmitted = batchRequested ? acknowledgeId === undefined && Boolean(batch) :
+    pending.some(item => item.deliveryId === acknowledgeId);
   const eligible = inboxOnly
-    ? resumeTask === undefined && initial.phase === 'complete' &&
-      initial.leadInbox?.items.some(item => !item.acknowledged && item.deliveryId === acknowledgeId)
+    ? resumeTask === undefined && initial.phase === 'complete' && acknowledgmentAdmitted
     : resumeTask === undefined
       ? initial.phase === 'running' && initial.tasks.review.status !== 'complete'
       : resumeTask === resumableRoleReviewTask(project, initial);
@@ -262,6 +285,9 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     const writer = project.forActor(actor, saved => {
       requireLease();
       requireUnchangedScope(saved);
+      if (batch && !sameFindings(saved.leadInbox.items.filter(item => !item.acknowledged), batch)) {
+        throw new Error('Lead acknowledgment scope changed.');
+      }
     });
     function call(name, args) {
       if (!catalog.some(entry => entry.name === name)) throw new Error('Tool rejected.');
@@ -272,7 +298,9 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
         const token = randomBytes(16).toString('hex');
         const items = writer.transfer(token, false, acknowledgeId);
         deliveryGeneration = token;
-        return { status: 'ready', generation: deliveryGeneration, items, ...(inboxOnly ? { acknowledgeId } : {}) };
+        const packet = { status: 'ready', generation: deliveryGeneration, items };
+        if (batch) return { ...packet, acknowledgeIds: batch.map(item => item.deliveryId) };
+        return inboxOnly ? { ...packet, acknowledgeId } : packet;
       }
       if (name === receiptTool.name) {
         requireLease();
@@ -290,6 +318,14 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
           throw new Error('Lead acknowledgment rejected.');
         }
         return writer.acknowledge(args);
+      }
+      if (name === batchAckTool.name) {
+        requireLease();
+        if (!received || !keysAre(args, ['findings', 'generation']) || args.generation !== deliveryGeneration ||
+            !sameFindings(args.findings, batch) || !args.findings.every(item => keysAre(item, ['deliveryId', 'resultDigest']))) {
+          throw new Error('Lead acknowledgment rejected.');
+        }
+        return writer.acknowledgeBatch(args);
       }
       const selectsTask = paired && isLead;
       const task = selectsTask ? args?.task : boundTask;
@@ -355,7 +391,7 @@ function createFixtureBroker(project, roles, { clock = () => performance.now(), 
     bind(actor) {
       if (inboxOnly) {
         if (actor !== roles.lead) throw new Error('Lead endpoint required.');
-        return bindScoped(actor, [inboxTool, receiptTool, ackTool]);
+        return bindScoped(actor, [inboxTool, receiptTool, batch ? batchAckTool : ackTool]);
       }
       if (resumeTask !== undefined) {
         if (actor !== roles[resumeTask]) throw new Error('Resume endpoint rejected.');
