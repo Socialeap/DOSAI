@@ -71,10 +71,13 @@ if (!process.versions.electron) {
     const read = script => win.webContents.executeJavaScript(script);
     assert.equal(await read('typeof require + "/" + typeof process'), 'undefined/undefined');
     const panel = `document.querySelector('section[aria-labelledby="hello-title"]')`;
-    async function waitFor(needle) {
+    const workspace = 'document.querySelector(".workspace-overview")';
+    const inbox = workspace + '.querySelector(".workspace-inbox")';
+    const reviewer = workspace + '.querySelector(".workspace-mac[data-station=gemma-reviewer]")';
+    async function waitFor(needle, element = panel) {
       let text;
       for (let attempt = 0; attempt < 120; attempt++) {
-        text = await read(panel + '?.innerText');
+        text = await read(element + '?.innerText');
         if (text?.includes(needle)) return text;
         await delay(50);
       }
@@ -97,6 +100,20 @@ if (!process.versions.electron) {
     }
     const click = index => clickFocused('Hello action ' + index,
       panel + '.querySelectorAll("button")[' + index + '].click()');
+    if (phase === 'complete') {
+      await waitFor('You’re all caught up', inbox);
+      await waitFor('Local journal available', workspace);
+      await waitFor('M1 unchecked', reviewer);
+      assert.ok(await read(workspace + '.querySelector(".workspace-studio img").decode().then(() => true)'));
+      assert.ok(await read(workspace + '.scrollWidth <= ' + workspace + '.clientWidth'));
+      assert.deepEqual(await read('[...' + workspace + '.querySelectorAll(".workspace-station")]' +
+        '.map(button => button.getAttribute("aria-controls"))'), ['mac-local-lead', 'mac-gemma-reviewer']);
+      await read(workspace + '.querySelector(".workspace-station").click()');
+      assert.equal(await read('document.activeElement.id'), 'mac-local-lead');
+      assert.equal(win.webContents.getURL(), 'dosai://app/');
+      await read('document.activeElement.blur(); document.querySelector(".workspace").scrollTo(0, 0)');
+      assert.ok(await read(inbox + '.querySelector(".workspace-practice-controls button").textContent === "Run review"'));
+    }
     if (phase.startsWith('m1-')) {
       // The unpackaged test process is the inert operator. No network or worker.
       const { openM1Store } = await import('../../src/main/hello-review/m1-store.mjs');
@@ -124,6 +141,7 @@ if (!process.versions.electron) {
       if (phase.endsWith('-restore')) {
         if (phase === 'm1-completion-restore') {
           await see('Local lead received report');
+          await waitFor('Report received', reviewer);
           assert.equal(await deliveryId(), readFileSync(join(dir, 'lead-delivery'), 'utf8'));
         } else {
           await see(phase === 'm1-restore' ? 'Intake stopped' : 'Outcome unknown');
@@ -141,12 +159,14 @@ if (!process.versions.electron) {
       try {
         const id = store.arm('standby');
         await see('M4 ready');
+        await waitFor('Awaiting pairing', reviewer);
         assert.ok(!(await read(m1 + '.innerText')).includes('s remaining'));
         assert.deepEqual(approvals, []);
         await press('Connect M1');
         await see('Checking M1 identity');
         const link = store.offer(id);
         await see('M1 connected');
+        await waitFor('Review the Hello! transfer', inbox);
         await press('Send Hello! to M1');
         await see('Transfer approved');
         const assignment = store.claim(link);
@@ -154,17 +174,24 @@ if (!process.versions.electron) {
         const { assignmentSha256, assignmentId, planSha256 } = assignment;
         store.progress(link, assignmentSha256, 'delivered');
         await see('Double-click DOSAI-Reviewer');
+        await waitFor('Open DOSAI-Reviewer on the M1', inbox);
         store.progress(link, assignmentSha256, 'requested');
         await see('Approval requested');
+        await waitFor('Review Hello! on the M1', inbox);
+        assert.deepEqual(await read('[...' + inbox + '.querySelectorAll("[data-inbox-item=hello-m1] button")]' +
+          '.map(button => button.getAttribute("aria-controls"))'), ['m1-heading']);
         await see(assignmentSha256);
         store.progress(link, assignmentSha256, 'approved');
         await see('M1 approved · Waiting');
+        await waitFor('Waiting for a report', reviewer);
+        assert.equal(await read(inbox + '.querySelector("[data-inbox-item=hello-m1]")'), null);
         const bytes = Buffer.from('{"status":"findings","examples":[{"label":"AAA","limit":2}]}');
         const receipt = { assignmentId, assignmentSha256, planSha256, report: parseModelReply(assignment, bytes),
           status: 'COMPLETED', modelLaunchAttempted: true, workerIO: { stdoutBytes: bytes.length, stderrBytes: 0 } };
         if (phase === 'm1-report') {
           store.accept(link, receipt);
           await see('Local lead received report');
+          await waitFor('Report received', reviewer);
           await see('stay within the limit');
           const id = await deliveryId();
           assert.match(id, /^[a-f0-9]{64}$/);
@@ -173,11 +200,13 @@ if (!process.versions.electron) {
         } else if (phase === 'm1-unknown') {
           store.hold(link.id); // lost relay before a validated result
           await see('Outcome unknown');
+          await waitFor('Check the M1 reviewer', inbox);
           assert.equal(await deliveryId(), null);
           assert.throws(() => store.accept(link, receipt));
         } else {
           await press('Stop M1 review');
           await see('Intake stopped');
+          await waitFor('Intake stopped', reviewer);
           assert.throws(() => store.accept(link, receipt));
         }
         assert.deepEqual(approvals, ['Pair M1', 'Send to M1']);
