@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VisitPracticeView } from '../contracts/visit-practice';
 import { PracticeScene } from './PracticeScene';
+import { WorkspaceJump } from './WorkspaceJump';
 import './hello-practice.css';
 
 const reviewerNames = { review: 'Baseline reviewer', test: 'Patch verifier' };
-type Action = 'start' | 'resume' | 'stop' | 'acknowledge';
+export type VisitPracticeAction = 'start' | 'resume' | 'stop' | 'acknowledge';
 
-export function VisitPracticePanel() {
+export function useVisitPractice() {
   const [view, setView] = useState<VisitPracticeView>();
-  const [pending, setPending] = useState<Action>();
+  const [pending, setPending] = useState<VisitPracticeAction>();
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
-  const inFlight = useRef<Action | undefined>(undefined);
+  const inFlight = useRef<VisitPracticeAction | undefined>(undefined);
 
   useEffect(() => {
     const ticket = generation.current;
@@ -32,7 +33,7 @@ export function VisitPracticePanel() {
     return () => { mounted = false; clearTimeout(timer); };
   }, [pending, refresh]);
 
-  async function act(action: Action) {
+  async function act(action: VisitPracticeAction) {
     if (inFlight.current && (action !== 'stop' || inFlight.current === 'stop')) return;
     const unread = view?.findings.filter(item => !item.acknowledged) ?? [];
     const [first, second] = unread;
@@ -63,6 +64,17 @@ export function VisitPracticePanel() {
     }
   }
 
+  function checkStatus() {
+    setView(undefined);
+    setError(false);
+    setRefresh(value => value + 1);
+  }
+
+  return { view, pending, error, act, checkStatus };
+}
+
+export function VisitPracticePanel({ practice }: { readonly practice: ReturnType<typeof useVisitPractice> }) {
+  const { view, pending, error } = practice;
   const reviewer = view?.tasks.test ?? 'Waiting';
   const baseline = view?.tasks.review ?? 'Waiting';
   const stage = reviewer === 'Waiting to resume' || baseline === 'Waiting to resume' ? 'held'
@@ -76,7 +88,7 @@ export function VisitPracticePanel() {
       <header>
         <div>
           <p className="hello-kicker">Offline practice</p>
-          <h2 id="visit-title">Visit preferences</h2>
+          <h2 id="visit-title" tabIndex={-1}>Visit preferences</h2>
         </div>
         <div className="practice-scope">Scripted on this Mac · No model calls · $0</div>
       </header>
@@ -87,18 +99,8 @@ export function VisitPracticePanel() {
           <strong>{error ? 'Practice status unconfirmed' : view?.status ?? 'Reading the saved practice'}</strong>
           <p>{reviewerNames.review} · {baseline}. {reviewerNames.test} · {reviewer}.</p>
         </div>
-        <div className="actions">
-          {view?.canStart && <button className="primary" type="button" disabled={!!pending || error}
-            onClick={() => void act('start')}>{view.phase === 'idle' ? 'Run review' : 'New rehearsal'}</button>}
-          {(view?.canResume || pending === 'resume') && <button className="primary" type="button"
-            disabled={!!pending || error} onClick={() => void act('resume')}>Resume review</button>}
-          {view?.canStop && <button className="practice-stop" type="button" disabled={pending === 'stop'}
-            onClick={() => void act('stop')}>Stop session</button>}
-          {view?.pending === 2 && view.phase === 'complete' && <button className="primary" type="button"
-            disabled={!!pending || error || !view.canAcknowledge}
-            onClick={() => void act('acknowledge')}>Confirm receipt of 2 findings</button>}
-          {error && <button type="button" onClick={() => { setError(false); setRefresh(value => value + 1); }}>Check status</button>}
-        </div>
+        {(error || view?.canStart || view?.canStop || view?.canResume || view?.canAcknowledge) &&
+          <WorkspaceJump target="workspace-inbox-title">Go to practice controls <span aria-hidden="true">↑</span></WorkspaceJump>}
       </div>
       {!!view?.findings.length && <div className="practice-results">
         <ul aria-label="Visit preferences lead inbox">

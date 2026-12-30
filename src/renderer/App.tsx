@@ -12,8 +12,9 @@ import { TaggedHandoffPanel } from './TaggedHandoffPanel';
 import { GemmaFixturePanel } from './GemmaFixturePanel';
 import { HelloReviewPanel } from './HelloReviewPanel';
 import { HelloArtwork } from './HelloScene';
-import { VisitPracticePanel } from './VisitPracticePanel';
-import { HelloM1Panel } from './HelloM1Panel';
+import { useVisitPractice, VisitPracticePanel } from './VisitPracticePanel';
+import { HelloM1Panel, useHelloM1 } from './HelloM1Panel';
+import { WorkspaceOverview } from './WorkspaceOverview';
 
 const STATUS: Record<ReviewStatus | SavedReviewResult['status'], string> = {
   'awaiting-approval': 'Awaiting local approval',
@@ -109,6 +110,8 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
   const [session, setSession] = useState(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const practice = useVisitPractice();
+  const hello = useHelloM1();
   const pending = session?.status === 'awaiting-approval';
   const active = session?.status === 'active';
   const locked = pending || active;
@@ -168,9 +171,10 @@ export function App({ runtime, initialSession, reviewUnavailable = false }: {
         <div className="shell-state"><span className="status-dot" aria-hidden="true" />Local review</div>
       </header>
       <main className="workspace">
-        <VisitPracticePanel />
+        <WorkspaceOverview practice={practice} hello={hello} />
+        <VisitPracticePanel practice={practice} />
         <HelloReviewPanel />
-        <HelloM1Panel />
+        <HelloM1Panel hello={hello} />
         <TaggedHandoffPanel />
         <header className="workspace-heading">
           <div>

@@ -38,7 +38,7 @@ function describe(v: M1HelloView) {
   return v.status === 'complete' ? 'M1 report saved' : 'Double-click DOSAI-Link on this Mac to enable pairing.';
 }
 
-export function HelloM1Panel() {
+export function useHelloM1() {
   const [view, setView] = useState<M1HelloView>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -74,6 +74,16 @@ export function HelloM1Panel() {
         'Request unconfirmed. Check status before continuing.');
     } finally { if (ticket === revision.current) setBusy(false); }
   }
+  function checkStatus() {
+    setView(undefined);
+    setError('');
+  }
+
+  return { view, busy, error, act, checkStatus };
+}
+
+export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useHelloM1> }) {
+  const { view, busy, error, act, checkStatus } = hello;
   const active = view && ['queued', 'waiting', 'held'].includes(view.status);
   const standby = view?.pairing === 'standby';
   const pending = !!view?.pairExpires;
@@ -90,7 +100,7 @@ export function HelloM1Panel() {
       <header>
         <div>
           <p className="hello-kicker">Hello! · Local reviewer · Separate M1 approval</p>
-          <h2 id="m1-heading">Gemma 4 on M1</h2>
+          <h2 id="m1-heading" tabIndex={-1}>Gemma 4 on M1</h2>
         </div>
         <div className="actions">
           {!active && !busy && !ready && <button disabled={(!standby && view?.pairing !== 'armed') || !!error}
@@ -118,7 +128,7 @@ export function HelloM1Panel() {
         <summary>{prior ? 'Previous approval fingerprint' : 'Approval fingerprint'}</summary><code>{view.digest}</code>
       </details>}
       {error && <div role="alert" className="error">{error}{' '}
-        <button onClick={() => setError('')}>Check status</button></div>}
+        <button onClick={checkStatus}>Check status</button></div>}
     </section>
   );
 }
