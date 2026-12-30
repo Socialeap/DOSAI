@@ -2,7 +2,7 @@
 // Only this unpackaged harness substitutes answers to the two scripted dialogs.
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, rmSync, readFileSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -44,7 +44,20 @@ if (!process.versions.electron) {
   app.commandLine.appendSwitch('disable-background-networking');
   app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
   const approvals = [];
+  let answerJoin;
+  const joinPrompts = [];
   dialog.showMessageBox = async (_parent, options) => {
+    if (phase.startsWith('workspace-preview')) {
+      assert.equal(options.title, 'DOSAI · Team join');
+      assert.deepEqual(options.buttons, ['Cancel', 'Approve join']);
+      assert.equal(options.defaultId, 0);
+      assert.equal(options.cancelId, 0);
+      assert.equal(answerJoin, undefined);
+      joinPrompts.push(options.message);
+      const response = await new Promise(resolve => { answerJoin = resolve; });
+      answerJoin = undefined;
+      return { response };
+    }
     if (phase.startsWith('m1-')) {
       assert.ok(['DOSAI · Pair M1', 'DOSAI · Hello! M1 transfer'].includes(options.title));
     } else assert.equal(options.title, 'DOSAI · Hello! offline review');
@@ -102,79 +115,114 @@ if (!process.versions.electron) {
       panel + '.querySelectorAll("button")[' + index + '].click()');
     if (phase.startsWith('workspace-preview')) {
       const preview = 'document.querySelector(".spatial-preview")';
+      const team = 'document.querySelector("#team-drawer")';
       const all = ['local-lead', 'gemma-reviewer', 'researcher', 'designer', 'planner'];
-      const hasLayout = async (count) => {
-        for (let attempt = 0; attempt < 80; attempt++) {
-          const ids = await read('[...' + preview + '.querySelectorAll("[data-area]")].map(row => row.dataset.area)');
-          const settled = await read(preview + '.querySelector("canvas")?.dataset.motion === "settled"');
-          if (ids.length === count && settled) {
-            assert.deepEqual(ids, all.slice(0, count));
-            assert.equal(await read(preview + '.dataset.layout'), String(count));
-            return;
-          }
+      async function until(description, check) {
+        for (let attempt = 0; attempt < 90; attempt++) {
+          if (await check()) return;
           await delay(30);
         }
-        assert.fail('Workspace preset did not settle at ' + count + ' areas');
-      };
-      const revisions = () => {
-        const db = new DatabaseSync(join(dir, 'workspace-preview', 'roster.sqlite'), { readOnly: true });
+        assert.fail('Timed out waiting for ' + description);
+      }
+      const areas = () => read('[...' + preview + '.querySelectorAll("[data-area]")].map(row => row.dataset.area)');
+      async function hasLayout(count) {
+        await until(count + '-area layout', async () =>
+          (await areas()).length === count && await read(preview + '.querySelector("canvas")?.dataset.motion === "settled"'));
+        assert.deepEqual(await areas(), all.slice(0, count));
+        assert.equal(await read(preview + '.dataset.layout'), String(count));
+      }
+      function revisions() {
+        const db = new DatabaseSync(join(dir, 'team-roster', 'roster.sqlite'), { readOnly: true });
         try { return db.prepare('SELECT count(*) AS total FROM checkpoints').get().total; }
         finally { db.close(); }
-      };
-      async function pressPreview(label, selector) {
+      }
+      const snapshot = () => read('window.dosai.teamRoster.getSnapshot()');
+      async function press(label, selector) {
         await clickFocused(label, '(() => { const button = document.querySelector(' + JSON.stringify(selector) +
           '); button.focus(); button.click(); })()');
       }
-
-      await pressPreview('open workspace preview', '.preview-trigger');
+      async function approval(label, selector, role, response, before) {
+        await press(label, selector);
+        await until('native join sheet', () => answerJoin !== undefined);
+        assert.equal(joinPrompts.at(-1), 'Add ' + role + ' to the Team?');
+        await before();
+        answerJoin(response);
+      }
       if (phase.endsWith('restore')) {
+        await press('open saved Team roster', '.team-trigger');
+        await waitFor('Planning agent', team);
+        assert.equal(revisions(), 3);
+        assert.deepEqual(await snapshot(), JSON.parse(readFileSync(join(dir, 'saved-team'), 'utf8')));
+        await press('close Team', '.team-close');
+        await press('open restored 3D workspace', '.preview-trigger');
         await hasLayout(5);
-        assert.equal(revisions(), 5);
-        assert.deepEqual(await read('window.dosai.workspacePreview.getSnapshot()'),
-          JSON.parse(readFileSync(join(dir, 'saved-preview'), 'utf8')));
-        console.log('Five-area preset restored with the original roster and five saved revisions.');
-        await pressPreview('reset demo layout', '.preview-reset');
-        await hasLayout(2);
-        assert.equal(revisions(), 6);
+        assert.deepEqual(joinPrompts, []);
+        console.log('Approved Team membership restored five work areas without replaying approval.');
       } else {
-        await hasLayout(2);
+        // A pre-existing demo roster is inert, even when it lists studio roles.
+        mkdirSync(join(dir, 'workspace-preview'), { mode: 0o700 });
+        const legacy = join(dir, 'workspace-preview', 'roster.sqlite');
+        writeFileSync(legacy, '', { mode: 0o600 });
+        const legacyDb = new DatabaseSync(legacy);
+        try {
+          legacyDb.exec('CREATE TABLE checkpoints (revision INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)');
+          legacyDb.prepare('INSERT INTO checkpoints VALUES (?, ?)').run(1, JSON.stringify({
+            version: 1, agents: [{ id: 'researcher', connected: true }],
+          }));
+        } finally { legacyDb.close(); }
+        const originalLegacy = readFileSync(legacy);
+
+        await press('open Team', '.team-trigger');
+        await waitFor('Review Team join', team);
+        assert.equal(revisions(), 0);
+        assert.deepEqual((await snapshot()).members, []);
+        await approval('review Research agent join', '#team-drawer .team-join', 'Research agent', 0, async () => {
+          assert.equal(revisions(), 0);
+          assert.equal(await read(team + '.querySelector("[data-station=researcher]")'), null);
+        });
+        await until('cancelled join to settle', () => read(team + '.querySelector(".team-join").getAttribute("aria-disabled")==="false"'));
+        assert.deepEqual((await snapshot()).members, []);
+        assert.equal(revisions(), 0);
+        await approval('approve Research agent from Team', '#team-drawer .team-join', 'Research agent', 1, async () => {
+          assert.deepEqual((await snapshot()).members, []);
+          assert.ok(await read('window.dosai.teamRoster.requestJoin("designer").then(() => false, () => true)'));
+        });
+        await waitFor('Workspace only', team + '.querySelector("[data-station=researcher]")');
+        await press('close Team', '.team-close');
+        await press('open 3D workspace from Team roster', '.preview-trigger');
+        await hasLayout(3);
         await read(`(() => {
           const canvas = document.querySelector('.preview-canvas');
-          window.previewGrowths = 0;
+          window.approvedGrowths = 0;
           new MutationObserver(() => {
-            if (canvas.dataset.motion === 'growing') window.previewGrowths++;
+            if (canvas.dataset.motion === 'growing') window.approvedGrowths++;
           }).observe(canvas, { attributes: true, attributeFilter: ['data-motion'] });
         })()`);
-        for (const count of [3, 4, 5]) {
-          await pressPreview('add demo agent', '.preview-join');
-          await hasLayout(count);
-          assert.ok(await read('document.activeElement.matches(".preview-join")'));
+        for (const [i, role] of ['Design agent','Planning agent'].entries()) {
+          const previous = i + 3;
+          await approval('approve ' + role + ' from the 3D workspace', '.spatial-preview .team-join', role, 1, async () => {
+            assert.deepEqual(await areas(), all.slice(0, previous));
+            assert.equal(revisions(), previous - 2);
+          });
+          await hasLayout(previous + 1);
           assert.ok(await read(preview + '.querySelector("[data-area=local-lead] button").getAttribute("aria-pressed") === "true"'));
         }
         const reducedMotion = await read('matchMedia("(prefers-reduced-motion: reduce)").matches');
-        assert.equal(await read('window.previewGrowths'), reducedMotion ? 0 : 3);
+        assert.equal(await read('window.approvedGrowths'), reducedMotion ? 0 : 2);
         assert.equal(revisions(), 3);
-        await read('window.dosai.workspacePreview.join("researcher")');
+        await read('window.dosai.teamRoster.requestJoin("researcher")');
+        assert.ok(await read('window.dosai.teamRoster.requestJoin("unexpected").then(() => false, () => true)'));
+        assert.equal(joinPrompts.length, 4);
         assert.equal(revisions(), 3);
-        assert.ok(await read('window.dosai.workspacePreview.join("unexpected").then(() => false, () => true)'));
-        await pressPreview('select Research study', '[data-area=researcher] button');
-        await pressPreview('disconnect Research study', '.preview-presence');
-        await waitFor('Demo disconnected', 'document.querySelector("[data-area=researcher]")');
-        await hasLayout(5);
-        await pressPreview('reconnect Research study', '.preview-presence');
-        await waitFor('Demo connected', 'document.querySelector("[data-area=researcher]")');
-        await hasLayout(5);
-        await read('window.dosai.workspacePreview.setConnected("researcher", true)');
-        assert.equal(revisions(), 5);
-        assert.equal(await read('window.previewGrowths'), reducedMotion ? 0 : 3);
-        assert.ok(await read(preview + '.querySelector("[data-area=researcher] button").getAttribute("aria-pressed") === "true"'));
-        console.log(reducedMotion ? 'All four presets used the reduced-motion path.' : 'Three animated joins completed with the original area IDs.');
-        console.log('Reconnect kept five areas and repeat requests did not create revisions.');
-        writeFileSync(join(dir, 'saved-preview'), JSON.stringify(await read('window.dosai.workspacePreview.getSnapshot()')),
-          { flag: 'wx', mode: 0o600 });
+        assert.deepEqual(readFileSync(legacy), originalLegacy);
+        writeFileSync(join(dir, 'saved-team'), JSON.stringify(await snapshot()), { flag: 'wx', mode: 0o600 });
+        console.log('Only approved native joins grew the roster. Cancellation, repeat requests and demo entries added no areas.');
       }
-      await pressPreview('close workspace preview', '.preview-close');
+      await press('close 3D workspace', '.preview-close');
       assert.ok(await read('!document.querySelector(".spatial-preview").open'));
+      await press('open Team after 3D workspace updated', '.team-trigger');
+      await waitFor('Planning agent', team);
+      assert.deepEqual(await read('[...' + team + '.querySelectorAll("[data-station]")].map(row => row.dataset.station)'), all);
       assert.deepEqual(approvals, []);
       return;
     }

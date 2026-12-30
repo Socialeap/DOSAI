@@ -137,7 +137,7 @@ function paintedFace(context: CanvasRenderingContext2D, camera: Viewpoint, face:
 
 export function paintWorkspace(
   context: CanvasRenderingContext2D, frame: SceneFrame, areas: readonly WorkAreaId[],
-  selected: WorkAreaId, offline: ReadonlySet<WorkAreaId>,
+  selected: WorkAreaId,
 ): AreaTarget[] {
   const { camera } = frame;
   const background = context.createRadialGradient(435, 290, 36, 435, 290, 610);
@@ -159,26 +159,22 @@ export function paintWorkspace(
     const progress = frame.growth[id] ?? 1;
     if (progress < .02) continue;
     const lift = (1 - progress) * 28;
-    const disconnected = offline.has(id);
     const tileRim = tile.map(([dx, dz]): PlanePoint => [x + dx, z + dz]);
     context.save();
-    context.globalAlpha = progress * (disconnected ? .72 : 1);
+    context.globalAlpha = progress;
     slab(context, camera, tileRim, lift, 8, '#444a57', '#293443');
     polygon(context, tileRim.map(([u, v]) => project(camera, [x + (u - x) * .92, lift + .1, z + (v - z) * .92])));
     context.fillStyle = '#3a414f';
     context.fill();
     context.strokeStyle = accent;
     context.lineWidth = id === selected ? 3 : 1.4;
-    if (disconnected) context.setLineDash([6, 5]);
-    else {
-      context.shadowColor = accent;
-      context.shadowBlur = id === selected ? 13 : 5;
-    }
+    context.shadowColor = accent;
+    context.shadowBlur = id === selected ? 13 : 5;
     context.stroke();
     context.restore();
 
     context.save();
-    context.globalAlpha = progress * (disconnected ? .69 : 1);
+    context.globalAlpha = progress;
     const faces = workshopModels[id].map(face => ({
       ...face,
       points: face.points.map(([dx, y, dz]): Point => [x + dx, y + lift, z + dz]),
@@ -200,7 +196,7 @@ export function paintWorkspace(
   context.textBaseline = 'middle';
   for (const { id, x, y } of labels) {
     const { name, accent } = workAreas[id];
-    const text = offline.has(id) ? `${name} · Offline` : name;
+    const text = name;
     const width = context.measureText(text).width + 31;
     context.globalAlpha = frame.growth[id] ?? 1;
     context.beginPath();
@@ -210,7 +206,7 @@ export function paintWorkspace(
     context.strokeStyle = id === selected ? accent : '#505b70';
     context.lineWidth = 1;
     context.stroke();
-    context.fillStyle = offline.has(id) ? '#b6beca' : accent;
+    context.fillStyle = accent;
     context.beginPath();
     context.arc(x - width / 2 + 10, y - .5, 2.6, 0, Math.PI * 2);
     context.fill();

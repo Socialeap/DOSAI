@@ -1,10 +1,10 @@
 import { ipcRenderer } from 'electron';
 
 import {
-  APPLICATION_IPC, HELLO_REVIEW_IPC, TAGGED_HANDOFF_IPC, VISIT_PRACTICE_IPC, WORKSPACE_PREVIEW_IPC, type DosaiBridge,
+  APPLICATION_IPC, HELLO_REVIEW_IPC, TAGGED_HANDOFF_IPC, TEAM_ROSTER_IPC, VISIT_PRACTICE_IPC, type DosaiBridge,
 } from '../contracts/ipc';
 import type { VisitFindingIds } from '../contracts/visit-practice';
-import type { DemoAgentId } from '../contracts/workspace-preview';
+import type { TeamRoleId } from '../contracts/team-roster';
 import { createReviewBridge } from './review-bridge';
 
 export function createRuntimeBridge(): DosaiBridge {
@@ -35,16 +35,11 @@ export function createRuntimeBridge(): DosaiBridge {
         return ipcRenderer.invoke(VISIT_PRACTICE_IPC.acknowledge, findings);
       },
     }),
-    workspacePreview: Object.freeze({
-      getSnapshot: noArgumentChannel(WORKSPACE_PREVIEW_IPC.getSnapshot),
-      reset: noArgumentChannel(WORKSPACE_PREVIEW_IPC.reset),
-      join: (id: DemoAgentId, ...extra: unknown[]) => {
-        if (extra.length !== 0) return Promise.reject(new TypeError('Unexpected demo join arguments'));
-        return ipcRenderer.invoke(WORKSPACE_PREVIEW_IPC.join, id);
-      },
-      setConnected: (id: DemoAgentId, connected: boolean, ...extra: unknown[]) => {
-        if (extra.length !== 0) return Promise.reject(new TypeError('Unexpected demo connection arguments'));
-        return ipcRenderer.invoke(WORKSPACE_PREVIEW_IPC.setConnected, id, connected);
+    teamRoster: Object.freeze({
+      getSnapshot: noArgumentChannel(TEAM_ROSTER_IPC.getSnapshot),
+      requestJoin: (id: TeamRoleId, ...extra: unknown[]) => {
+        if (extra.length !== 0) return Promise.reject(new TypeError('Unexpected Team join arguments'));
+        return ipcRenderer.invoke(TEAM_ROSTER_IPC.requestJoin, id);
       },
     }),
     runtime: Object.freeze({
@@ -61,7 +56,7 @@ export function createRuntimeBridge(): DosaiBridge {
 
 function noArgumentChannel(channel: (typeof TAGGED_HANDOFF_IPC)[keyof typeof TAGGED_HANDOFF_IPC] |
   (typeof HELLO_REVIEW_IPC)[keyof typeof HELLO_REVIEW_IPC] |
-  (typeof WORKSPACE_PREVIEW_IPC)['getSnapshot' | 'reset'] |
+  (typeof TEAM_ROSTER_IPC)['getSnapshot'] |
   Exclude<(typeof VISIT_PRACTICE_IPC)[keyof typeof VISIT_PRACTICE_IPC], typeof VISIT_PRACTICE_IPC.acknowledge>) {
   return (...args: unknown[]) => {
     if (args.length !== 0) return Promise.reject(new TypeError('This operation accepts no arguments'));

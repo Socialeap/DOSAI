@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { M1HelloView } from '../contracts/hello-review';
 import type { VisitPracticeView } from '../contracts/visit-practice';
+import { teamRoles, type TeamRoleId } from '../contracts/team-roster';
 import type { getWorkspaceStatus } from './workspace-status';
+import { TeamJoinControls, type useTeamRoster } from './TeamJoinControls';
 import './team-drawer.css';
 
 type WorkspaceStatus = ReturnType<typeof getWorkspaceStatus>;
@@ -13,13 +15,15 @@ const filters = [
   { id: 'gemma-reviewer', label: 'M1 reviewer' },
 ] as const;
 
-export function TeamDrawer({ workspace, visit, hello }: {
+export function TeamDrawer({ workspace, team, visit, hello }: {
   readonly workspace: WorkspaceStatus;
+  readonly team: ReturnType<typeof useTeamRoster>;
   readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks' | 'activity'> | undefined;
   readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity'> | undefined;
 }) {
-  const [filter, setFilter] = useState<StationId | 'all'>('all');
+  const [filter, setFilter] = useState<StationId | TeamRoleId | 'all'>('all');
   const members = workspace.readiness.filter(({ station }) => filter === 'all' || filter === station.id);
+  const addedRoles = team.roster?.members ?? [];
 
   return (
     <>
@@ -37,7 +41,11 @@ export function TeamDrawer({ workspace, visit, hello }: {
           {filters.map(({ id, label }) => (
             <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>
           ))}
+          {addedRoles.map(id => (
+            <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{teamRoles[id].name}</button>
+          ))}
         </div>
+        <TeamJoinControls team={team} />
         <div className="team-members">
           {members.map(({ station, title, detail, tone }) => {
             const local = station.id === 'local-lead';
@@ -81,6 +89,12 @@ export function TeamDrawer({ workspace, visit, hello }: {
               </section>
             );
           })}
+          {addedRoles.filter(id => filter === 'all' || filter === id).map(id => (
+            <section key={id} className="team-member" data-station={id} aria-labelledby={`team-${id}`}>
+              <h4 id={`team-${id}`}>{teamRoles[id].name}</h4>
+              <p>{teamRoles[id].area} · Workspace only</p>
+            </section>
+          ))}
         </div>
       </aside>
     </>

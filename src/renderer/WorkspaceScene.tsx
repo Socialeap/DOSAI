@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { WorkspacePreview } from '../contracts/workspace-preview';
+import type { TeamRoster } from '../contracts/team-roster';
 import { cameraBetween, previewLayout, type WorkAreaId } from './workspace-preview-layout';
 import { paintWorkspace, sceneHeight, sceneWidth, type AreaTarget, type SceneFrame } from './workspace-preview-render';
 
@@ -7,7 +7,7 @@ const duration = 680;
 const frameScale = 2;
 
 export function WorkspaceScene({ roster, selected, onSelect }: {
-  readonly roster: WorkspacePreview;
+  readonly roster: TeamRoster;
   readonly selected: WorkAreaId;
   readonly onSelect: (id: WorkAreaId) => void;
 }) {
@@ -23,7 +23,6 @@ export function WorkspaceScene({ roster, selected, onSelect }: {
     const painter = context;
     context.setTransform(frameScale, 0, 0, frameScale, 0, 0);
     const { areas, camera } = previewLayout(roster);
-    const offline = new Set(roster.agents.filter(agent => !agent.connected).map(agent => agent.id));
     const previous = visible.current;
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let request = 0;
@@ -39,7 +38,7 @@ export function WorkspaceScene({ roster, selected, onSelect }: {
         growth,
       };
       visible.current = frame;
-      targets.current = paintWorkspace(painter, frame, areas, selected, offline);
+      targets.current = paintWorkspace(painter, frame, areas, selected);
     }
 
     if (motion.matches || !previous || areas.every(id => previous.growth[id] === 1)) {
