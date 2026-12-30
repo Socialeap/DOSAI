@@ -1,8 +1,11 @@
+import type { TeamActivityEntry } from './team-activity';
+
 export type VisitTask = 'review' | 'test';
 export type VisitTaskStatus = 'Waiting' | 'Working' | 'Waiting to resume' | 'Done' | 'Stopped';
 export type VisitFindingIds = readonly [string, string];
 
 export interface VisitPracticeView {
+  readonly activity: readonly TeamActivityEntry[];
   readonly phase: 'idle' | 'running' | 'complete' | 'stopped';
   readonly status: string;
   readonly active: boolean;

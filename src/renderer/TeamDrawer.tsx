@@ -15,8 +15,8 @@ const filters = [
 
 export function TeamDrawer({ workspace, visit, hello }: {
   readonly workspace: WorkspaceStatus;
-  readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks'> | undefined;
-  readonly hello: Pick<M1HelloView, 'status' | 'findings'> | undefined;
+  readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks' | 'activity'> | undefined;
+  readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity'> | undefined;
 }) {
   const [filter, setFilter] = useState<StationId | 'all'>('all');
   const members = workspace.readiness.filter(({ station }) => filter === 'all' || filter === station.id);
@@ -41,6 +41,7 @@ export function TeamDrawer({ workspace, visit, hello }: {
         <div className="team-members">
           {members.map(({ station, title, detail, tone }) => {
             const local = station.id === 'local-lead';
+            const activity = local ? visit?.activity : hello?.activity;
             const attention = workspace.inbox.find(item => item.station.id === station.id);
             const activityTone = local && visit?.phase === 'running' ? (visit.active ? 'working' : 'neutral') : tone;
             return (
@@ -68,6 +69,15 @@ export function TeamDrawer({ workspace, visit, hello }: {
                   )}
                   {attention && <p className="team-attention">In Needs you · {attention.title}</p>}
                 </div>
+                {activity === null && <p className="team-history">Saved activity unavailable</p>}
+                {!!activity?.length && (
+                  <div className="team-history">
+                    <h5>Recent activity</h5>
+                    <ol aria-label={`${station.role} journal activity`} aria-live="polite" aria-relevant="additions">
+                      {activity.map(item => <li key={item.id} data-activity-id={item.id}>{item.label}</li>)}
+                    </ol>
+                  </div>
+                )}
               </section>
             );
           })}

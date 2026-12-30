@@ -131,6 +131,14 @@ if (!process.versions.electron) {
           JSON.stringify(label) + ').click()');
       }
       const deliveryId = () => read(m1 + '.querySelector("[data-lead-delivery]")?.dataset.leadDelivery ?? null');
+      const drawer = 'document.getElementById("team-drawer")';
+      const teamReviewer = drawer + '.querySelector("[data-station=gemma-reviewer]")';
+      async function openTeam() {
+        await read('document.querySelector(".team-trigger").click()');
+        assert.ok(await read(drawer + '.matches(":popover-open")'));
+      }
+      const activity = () => read('[...' + teamReviewer + '.querySelectorAll("[data-activity-id]")]' +
+        '.map(row => [row.dataset.activityId, row.textContent])');
       const deliveryCount = () => {
         const db = new DatabaseSync(join(dir, 'hello-m1', 'lead-completions.sqlite'), {
           readOnly: true, allowExtension: false, timeout: 150,
@@ -143,6 +151,9 @@ if (!process.versions.electron) {
           await see('Local lead received report');
           await waitFor('Report received', reviewer);
           assert.equal(await deliveryId(), readFileSync(join(dir, 'lead-delivery'), 'utf8'));
+          await openTeam();
+          await waitFor('Hello! report saved', teamReviewer);
+          assert.deepEqual(await activity(), JSON.parse(readFileSync(join(dir, 'team-activity'), 'utf8')));
         } else {
           await see(phase === 'm1-restore' ? 'Intake stopped' : 'Outcome unknown');
           assert.equal(await deliveryId(), null);
@@ -169,6 +180,7 @@ if (!process.versions.electron) {
         await waitFor('Review the Hello! transfer', inbox);
         await press('Send Hello! to M1');
         await see('Transfer approved');
+        if (phase === 'm1-report') await openTeam();
         const assignment = store.claim(link);
         link.close();
         const { assignmentSha256, assignmentId, planSha256 } = assignment;
@@ -178,6 +190,7 @@ if (!process.versions.electron) {
         store.progress(link, assignmentSha256, 'requested');
         await see('Approval requested');
         await waitFor('Review Hello! on the M1', inbox);
+        if (phase === 'm1-report') await waitFor('M1 approval requested', teamReviewer);
         assert.deepEqual(await read('[...' + inbox + '.querySelectorAll("[data-inbox-item=hello-m1] button")]' +
           '.map(button => button.getAttribute("aria-controls"))'), ['m1-heading']);
         await see(assignmentSha256);
@@ -196,6 +209,26 @@ if (!process.versions.electron) {
           const id = await deliveryId();
           assert.match(id, /^[a-f0-9]{64}$/);
           assert.equal(deliveryCount(), 1);
+          await waitFor('Hello! report saved', teamReviewer);
+          const rows = await activity();
+          assert.deepEqual(rows.map(([, label]) => label), [
+            'Hello! report saved', 'M1 approval recorded', 'M1 approval requested',
+            'Assignment delivered', 'Relay claimed assignment', 'Transfer approved',
+          ]);
+          assert.equal(new Set(rows.map(([id]) => id)).size, rows.length);
+          // Re-establish a synthetic pairing without transferring another assignment.
+          const reconnect = store.arm('standby');
+          store.request(reconnect);
+          const reconnected = store.offer(reconnect);
+          try {
+            await see('M1 connected');
+            await waitFor('Ready for transfer review', reviewer);
+            assert.deepEqual(await activity(), rows);
+            assert.equal(deliveryCount(), 1);
+          } finally { reconnected.close(); }
+          await waitFor('Report received', reviewer);
+          assert.deepEqual(await activity(), rows);
+          writeFileSync(join(dir, 'team-activity'), JSON.stringify(rows), { flag: 'wx', mode: 0o600 });
           writeFileSync(join(dir, 'lead-delivery'), id, { flag: 'wx', mode: 0o600 });
         } else if (phase === 'm1-unknown') {
           store.hold(link.id); // lost relay before a validated result

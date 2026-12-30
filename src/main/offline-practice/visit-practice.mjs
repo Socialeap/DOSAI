@@ -43,7 +43,22 @@ function privateProject(root, number, confirm, timing, create) {
   }
 }
 
-function projectView(saved) {
+function practiceActivity(saved, number) {
+  if (!saved) return [];
+  const tasks = { review: 'Baseline review', test: 'Patch verification' };
+  const stages = { assignment: 'assigned', progress: 'checkpoint saved', result: 'result saved' };
+  const activity = saved.events.map(({ sequence, task, type }) => ({
+    id: `visit-${number}-${sequence}`, label: `${tasks[task]} ${stages[type]}`,
+  }));
+  const findings = saved.leadInbox?.items ?? [];
+  if (findings.length === 2 && findings.every(item => item.acknowledged)) {
+    activity.push({ id: `visit-${number}-receipt`, label: 'Both findings acknowledged' });
+  }
+  if (saved.phase === 'stopped') activity.push({ id: `visit-${number}-stop`, label: 'Session stopped' });
+  return activity.slice(-12).reverse();
+}
+
+function projectView(saved, number) {
   const phase = saved?.phase ?? 'idle';
   const pending = saved?.leadInbox?.pending ?? 0;
   const active = saved?.active ?? false;
@@ -60,6 +75,7 @@ function projectView(saved) {
   if (phase === 'complete') status = pending ? 'Both findings saved together' : 'Both findings acknowledged';
   if (phase === 'running') status = active ? 'Review in progress' : 'Review interrupted';
   return {
+    activity: practiceActivity(saved, number),
     phase, pending, active, status: saved?.notice ?? status,
     canStart: available && !saved?.deliveryUnconfirmed && (phase === 'idle' || phase === 'stopped' || (phase === 'complete' && pending === 0)),
     canStop: Boolean(saved?.stopPending || active || phase === 'running' || (phase === 'complete' && pending)),
@@ -91,7 +107,7 @@ export function openVisitPractice(root, confirm, timing) {
 
   function getSnapshot() {
     if (index.read().revision !== number) throw new Error('Practice changed. Reopen DOSAI.');
-    return projectView(run?.controller.view());
+    return projectView(run?.controller.view(), number);
   }
 
   async function start() {

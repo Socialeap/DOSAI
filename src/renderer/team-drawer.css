@@ -105,3 +105,21 @@
 }
 .team-tasks div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
 .team-tasks dd { margin: 0; color: var(--workspace-text); }
+
+.team-history {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--workspace-border);
+}
+.team-history h5 { margin: 0; font-size: 13px; font-weight: 680; }
+.team-history ol {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 0 0 0 15px;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  list-style: disc;
+}
+.team-history li::marker { color: var(--team-station); }
