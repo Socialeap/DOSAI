@@ -95,6 +95,11 @@
 .preview-area-list [data-area="researcher"] .preview-area-marker { background: #8a6546; border-color: #f2bd7d; }
 .preview-area-list [data-area="designer"] .preview-area-marker { background: #5e6592; border-color: #b5b9f7; }
 .preview-area-list [data-area="planner"] .preview-area-marker { background: #5c734f; border-color: #adce8e; }
+.preview-task { display: grid; gap: 5px; border-top: 1px solid #405064; padding-top: 12px; }
+.preview-task h5 { margin: 0; font-size: 13px; }
+.preview-task p { margin: 0; color: #bdcbdb; font-size: 12px; overflow-wrap: anywhere; }
+.preview-task .preview-task-status { color: #f0f5f7; }
+.spatial-preview .preview-task-link { justify-self: start; padding-inline: 10px; }
 .preview-notice { margin: 0; padding: 14px 19px; color: #edcfaa; }
 
 @media (max-width: 740px) {

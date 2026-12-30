@@ -22,6 +22,14 @@ type InboxItem = Readonly<{
   action: 'resume' | 'acknowledge' | 'check-practice' | 'view-visit' | 'view-handoff' | 'waiting';
 }>;
 
+export function workspaceInboxTarget(item: InboxItem, part: 'title' | 'action') {
+  return `workspace-inbox-${item.id}-${part}`;
+}
+
+function savedFindings(count: number | undefined) {
+  return count ? `${count} saved finding${count === 1 ? '' : 's'}` : undefined;
+}
+
 function visitAttention(view: VisitPracticeView | undefined, pending: VisitPracticeAction | undefined, error: boolean) {
   if (error) return {
     id: 'visit-unconfirmed', station: workspaceStations.lead, action: 'check-practice',
@@ -45,14 +53,17 @@ function visitAttention(view: VisitPracticeView | undefined, pending: VisitPract
   } satisfies InboxItem;
 }
 
-type ReviewerStatus = Readiness & { attention?: Readonly<{ title: string; detail: string }> };
+type ReviewerStatus = Readiness & {
+  attention?: Readonly<{ title: string; detail: string; target?: string }>;
+};
 
 const linkStatuses = {
   standby: { tone: 'neutral', title: 'Awaiting pairing', detail: 'DOSAI-Link is open on the M4. Connect to check the M1.' },
   armed: { tone: 'neutral', title: 'Awaiting pairing', detail: 'The one-use link is open. Connect to check the M1.' },
   connecting: { tone: 'working', title: 'Checking M1', detail: 'Checking the machine, available memory and reviewer files.' },
   paired: { tone: 'ready', title: 'Ready for transfer review', detail: 'The M1 passed the checks for this Hello! handoff.',
-    attention: { title: 'Review the Hello! transfer', detail: 'Sending the assignment requires approval on the M4.' } },
+    attention: { title: 'Review the Hello! transfer', detail: 'Sending the assignment requires approval on the M4.',
+      target: 'hello-m1-send' } },
   memory: { tone: 'attention', title: 'Memory hold', detail: 'The M1 must have at least 70% free memory and normal pressure.',
     attention: { title: 'M1 needs more memory', detail: 'The memory gate held the connection before transfer.' } },
   unavailable: { tone: 'attention', title: 'Setup check failed', detail: 'Check the M1 desktop login, reviewer files and workload gate.',
@@ -66,7 +77,8 @@ const linkStatuses = {
 function reviewerStatus(view: M1HelloView | undefined, busy: boolean, error: boolean, now: number): ReviewerStatus {
   if (error) return {
     tone: 'attention', title: 'Status unconfirmed', detail: 'DOSAI could not read the local handoff journal.',
-    attention: { title: 'Check the Hello! handoff', detail: 'Refresh the saved status before continuing.' },
+    attention: { title: 'Check the Hello! handoff', detail: 'Refresh the saved status before continuing.',
+      target: 'hello-m1-check-status' },
   };
   if (!view || busy) return { tone: 'neutral', title: 'Checking status', detail: 'Reading the latest Hello! status.' };
   if (view.status === 'held' || view.status === 'waiting' || view.status === 'queued') {
@@ -129,7 +141,8 @@ export function getWorkspaceStatus({
   const visitItem = visitAttention(visit, visitPending, visitError);
   if (visitItem) inbox.push(visitItem);
   if (attention) inbox.push({
-    id: 'hello-m1', station: workspaceStations.reviewer, action: 'view-handoff', ...attention,
+    id: 'hello-m1', station: workspaceStations.reviewer, action: 'view-handoff',
+    title: attention.title, detail: attention.detail,
   });
   return {
     inbox,
@@ -137,5 +150,22 @@ export function getWorkspaceStatus({
       { station: workspaceStations.lead, ...lead },
       { station: workspaceStations.reviewer, ...reviewer },
     ],
+    tasks: {
+      [workspaceStations.lead.id]: {
+        name: 'Visit preferences',
+        status: (visitError ? undefined : visit?.status) ?? lead.title,
+        result: visitError ? undefined : savedFindings(visit?.findings.length),
+        attention: visitItem?.title,
+        target: visitItem ? workspaceInboxTarget(visitItem,
+          visitItem.action === 'waiting' || visitPending ? 'title' : 'action') : workspaceStations.lead.heading,
+      },
+      [workspaceStations.reviewer.id]: {
+        name: 'Hello! handoff',
+        status: reviewer.title,
+        result: m1Error || m1Busy ? undefined : savedFindings(m1?.findings),
+        attention: attention?.title,
+        target: attention?.target ?? workspaceStations.reviewer.heading,
+      },
+    },
   };
 }

@@ -113,6 +113,25 @@ if (!process.versions.electron) {
     }
     const click = index => clickFocused('Hello action ' + index,
       panel + '.querySelectorAll("button")[' + index + '].click()');
+    async function checkWorkArea(id, status, label, target, result) {
+      const dialog = 'document.querySelector(".spatial-preview")';
+      const card = dialog + '.querySelector("[data-area-task=' + id + ']")';
+      await clickFocused('open 3D workspace', 'document.querySelector(".preview-trigger").click()');
+      await waitFor('Work areas', dialog);
+      await read(dialog + '.querySelector("[data-area=' + id + '] button").click()');
+      await waitFor(status, card);
+      if (result) await waitFor(result, card);
+      const button = card + '.querySelector("button")';
+      assert.equal(await read(button + '.getAttribute("aria-controls")'), target);
+      assert.ok((await read(button + '.innerText')).startsWith(label));
+      const priorApprovals = [...approvals];
+      await read(button + '.click()');
+      assert.equal(await read(dialog + '.open'), false);
+      assert.equal(await read('document.activeElement.id'), target);
+      assert.equal(win.webContents.getURL(), 'dosai://app/');
+      assert.deepEqual(approvals, priorApprovals);
+      console.log(id + ': 1 activation from the selected station to ' + target + '; no approval opened.');
+    }
     if (phase.startsWith('workspace-preview')) {
       const preview = 'document.querySelector(".spatial-preview")';
       const team = 'document.querySelector("#team-drawer")';
@@ -218,6 +237,8 @@ if (!process.versions.electron) {
         writeFileSync(join(dir, 'saved-team'), JSON.stringify(await snapshot()), { flag: 'wx', mode: 0o600 });
         console.log('Only approved native joins grew the roster. Cancellation, repeat requests and demo entries added no areas.');
       }
+      await press('select the workspace-only Planning table', '.spatial-preview [data-area=planner] button');
+      assert.equal(await read(preview + '.querySelector("[data-area-task]")'), null);
       await press('close 3D workspace', '.preview-close');
       assert.ok(await read('!document.querySelector(".spatial-preview").open'));
       await press('open Team after 3D workspace updated', '.team-trigger');
@@ -239,6 +260,8 @@ if (!process.versions.electron) {
       assert.equal(win.webContents.getURL(), 'dosai://app/');
       await read('document.activeElement.blur(); document.querySelector(".workspace").scrollTo(0, 0)');
       assert.ok(await read(inbox + '.querySelector(".workspace-practice-controls button").textContent === "Run review"'));
+      await checkWorkArea('local-lead', 'Visit preferences', 'View task', 'visit-title');
+      await checkWorkArea('gemma-reviewer', 'M1 unchecked', 'View task', 'm1-heading');
     }
     if (phase.startsWith('m1-')) {
       // The unpackaged test process is the inert operator. No network or worker.
@@ -276,6 +299,7 @@ if (!process.versions.electron) {
         if (phase === 'm1-completion-restore') {
           await see('Local lead received report');
           await waitFor('Report received', reviewer);
+          await checkWorkArea('gemma-reviewer', 'Report received', 'View task', 'm1-heading', '1 saved finding');
           assert.equal(await deliveryId(), readFileSync(join(dir, 'lead-delivery'), 'utf8'));
           await openTeam();
           await waitFor('Hello! report saved', teamReviewer);
@@ -304,6 +328,9 @@ if (!process.versions.electron) {
         const link = store.offer(id);
         await see('M1 connected');
         await waitFor('Review the Hello! transfer', inbox);
+        if (phase === 'm1-report') {
+          await checkWorkArea('gemma-reviewer', 'Ready for transfer review', 'View action', 'hello-m1-send');
+        }
         await press('Send Hello! to M1');
         await see('Transfer approved');
         if (phase === 'm1-report') await openTeam();
@@ -316,7 +343,11 @@ if (!process.versions.electron) {
         store.progress(link, assignmentSha256, 'requested');
         await see('Approval requested');
         await waitFor('Review Hello! on the M1', inbox);
-        if (phase === 'm1-report') await waitFor('M1 approval requested', teamReviewer);
+        if (phase === 'm1-report') {
+          await waitFor('M1 approval requested', teamReviewer);
+          await checkWorkArea('gemma-reviewer', 'M1 approval requested', 'View action', 'm1-heading');
+          await openTeam();
+        }
         assert.deepEqual(await read('[...' + inbox + '.querySelectorAll("[data-inbox-item=hello-m1] button")]' +
           '.map(button => button.getAttribute("aria-controls"))'), ['m1-heading']);
         await see(assignmentSha256);
