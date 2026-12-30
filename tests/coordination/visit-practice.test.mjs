@@ -67,12 +67,15 @@ test('interruption, declined and approved scoped Resume, and one durable grouped
 
   practice = openVisitPractice(root, confirm, { resumeDelayMs: 25 });
   assert.equal(practice.getSnapshot().tasks.test, 'Waiting to resume');
+  const checkpointActivity = practice.getSnapshot().activity;
+  assert.equal(checkpointActivity.length, 5);
   const declined = practice.resume();
   await Promise.resolve();
   assert.equal(practice.getSnapshot().tasks.test, 'Waiting to resume');
   answerResume(false);
   assert.equal((await declined).tasks.test, 'Waiting to resume');
   assert.equal(practice.getSnapshot().status, 'Resume declined');
+  assert.deepEqual(practice.getSnapshot().activity, checkpointActivity);
 
   resumeApproval = new Promise(resolve => { answerResume = resolve; });
   const resumed = practice.resume();
@@ -90,6 +93,9 @@ test('interruption, declined and approved scoped Resume, and one durable grouped
   assert.equal((await practice.acknowledge([ids[0], ids[0]])).pending, 2);
   assert.equal(plans.length, before);
   assert.equal((await practice.acknowledge(ids)).pending, 0);
+  const acknowledgedActivity = practice.getSnapshot().activity;
+  assert.equal(acknowledgedActivity[0].label, 'Both findings acknowledged');
+  assert.equal(new Set(acknowledgedActivity.map(item => item.id)).size, 7);
   assert.equal(plans.length, before + 1);
   assert.equal(plans.at(-1).plan.mode, 'offline-lead-batch-acknowledgment');
   assert.deepEqual(plans.at(-1).plan.findings.map(finding => finding.deliveryId), ids);
@@ -97,6 +103,7 @@ test('interruption, declined and approved scoped Resume, and one durable grouped
 
   practice = openVisitPractice(root, confirm);
   assert.equal(practice.getSnapshot().pending, 0);
+  assert.deepEqual(practice.getSnapshot().activity, acknowledgedActivity);
   assert.equal(practice.getSnapshot().canStart, true);
   assert.deepEqual(store(root, db => db.prepare('SELECT * FROM context_read_receipt ORDER BY task').all()), scopedReads);
   const receipt = store(root, db => db.prepare(`SELECT count(acknowledged_generation) AS count,

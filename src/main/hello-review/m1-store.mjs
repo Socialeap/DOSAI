@@ -9,6 +9,21 @@ const fresh = (until, span) => Number.isSafeInteger(until) && until > Date.now()
 const standbyMs = 30_000;
 const progressField = progress => progress === undefined ? {} : { progress };
 const pending = status => ['queued', 'waiting'].includes(status);
+const historyLimit = 12;
+const activityLabels = {
+  queued: 'Transfer approved',
+  waiting: 'Assignment claimed',
+  transferring: 'Relay claimed assignment',
+  delivered: 'Assignment delivered',
+  requested: 'M1 approval requested',
+  approved: 'M1 approval recorded',
+  denied: 'M1 approval declined',
+  failed: 'Reviewer reported a failure',
+  'approved-held': 'Reviewer held after approval',
+  held: 'Review put on hold',
+  stopped: 'Intake stopped',
+  complete: 'Hello! report saved',
+};
 
 function decodeReview(entry) {
   const { state, revision } = entry;
@@ -269,9 +284,26 @@ export function openM1Store(root) {
       ...(completion && { leadDeliveryId: completion.deliveryId }),
     };
   }
-  function leadSnapshot() {
+  function reviewActivity(entry) {
+    const history = [];
+    const oldest = Math.max(1, entry.revision - historyLimit + 1);
+    for (let revision = entry.revision; revision >= oldest; revision--) {
+      const state = (revision === entry.revision ? entry : decodeReview(reviews.readAt(revision))).state;
+      const stage = state.status === 'waiting' ? state.progress ?? state.status : state.status;
+      history.push({ id: `hello-${revision}`, label: activityLabels[stage] });
+    }
+    return history;
+  }
+
+  function leadSnapshot(includeActivity) {
     const entry = read();
-    return view(entry, deliverToLead(entry));
+    const current = view(entry, deliverToLead(entry));
+    if (!includeActivity) return current;
+    try {
+      return { ...current, activity: reviewActivity(entry) };
+    } catch {
+      return { ...current, activity: null };
+    }
   }
   return { arm, maintainStandby, request, disconnect, connection, progress, offer, proposal, queue, pulse, claim, waiting, accept, leadSnapshot,
     snapshot: () => view(read()),
@@ -282,8 +314,8 @@ export function openM1Store(root) {
 export function openM1Dashboard(root, approve, confirmPair) {
   const store = openM1Store(root);
   let approval, beat, owned, displayed, pairing, shownInvite;
-  function getM1() {
-    const { linkId, ...view } = store.leadSnapshot();
+  function getM1(includeActivity = false) {
+    const { linkId, ...view } = store.leadSnapshot(includeActivity);
     displayed = linkId;
     const { invite, ...connection } = store.connection();
     shownInvite = invite;
@@ -349,7 +381,7 @@ export function openM1Dashboard(root, approve, confirmPair) {
     owned = undefined;
     return getM1();
   }
-  return { getM1, pairM1, sendM1, stopM1, interrupt, close() {
+  return { getM1: () => getM1(true), pairM1, sendM1, stopM1, interrupt, close() {
     try { interrupt(); } finally { store.close(); }
   } };
 }

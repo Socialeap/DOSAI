@@ -1,3 +1,5 @@
+import type { TeamActivityEntry } from './team-activity';
+
 export interface HelloReviewView {
   readonly number: number;
   readonly phase: 'idle' | 'approval' | 'assigning' | 'assigned' | 'reviewing' |
@@ -19,6 +21,7 @@ export interface HelloReviewView {
 }
 
 export interface M1HelloView {
+  readonly activity?: readonly TeamActivityEntry[] | null;
   readonly status: 'idle' | 'queued' | 'waiting' | 'held' | 'stopped' | 'complete';
   readonly pairing?: 'standby' | 'armed' | 'connecting' | 'paired' | 'expired' | 'unreachable' | 'unavailable' | 'memory' | 'stopped';
   readonly pairExpires?: number;

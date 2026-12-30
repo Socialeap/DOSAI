@@ -76,13 +76,16 @@ references do not change phase status, accepted evidence, or runtime authority.
    approval requests and confirmations in their existing native flows. Verify
    drawer navigation and match the 10-action native workflow in offline M4 QA
    through the workload gate.
-2. **Live activity history.** Extend the view after the applicable packet and
-   journal contracts are accepted. Verify continuity across reconnect and
-   relaunch, including duplicate and stale event handling.
+2. **Live activity history.** Project a bounded list of saved Visit preferences
+   and Hello! milestones through their existing local snapshot reads. Use
+   stable journal identities and verify replay across reconnect and relaunch
+   with offline fixtures. Any new transport or journal contract remains
+   subject to its existing acceptance gates.
 3. **Messaging pilot.** Start with one owner-approved adapter and recipient
    after the applicable P5, P7, and P10 gates. Review group delivery separately.
 
-The current work is limited to the first step. M1 reruns and shared-tool work
+The current work is limited to the local read-only drawer and its journal
+history. M1 reruns and shared-tool work
 remain on hold.
 
 ## Phase Rollup
