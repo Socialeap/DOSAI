@@ -84,9 +84,17 @@ references do not change phase status, accepted evidence, or runtime authority.
 3. **Messaging pilot.** Start with one owner-approved adapter and recipient
    after the applicable P5, P7, and P10 gates. Review group delivery separately.
 
-The current work is limited to the local read-only drawer and its journal
-history. M1 reruns and shared-tool work
-remain on hold.
+## Animated workspace prototype
+
+The existing workspace adds an offline 3D preview with four camera presets for
+two through five work areas. Stable workstation coordinates keep the two
+existing areas pinned while the floor expands for each additional demo agent.
+The preview roster is stored in a dedicated local fixture journal. Joining or
+reconnecting a demo agent changes only that roster. Relaunch restores the
+saved layout directly, and reduced-motion preferences skip the transition.
+
+The live workspace retains its existing journal reads and native approvals.
+Live agent enrollment, M1 reruns, and shared-tool work remain on hold.
 
 ## Phase Rollup
 

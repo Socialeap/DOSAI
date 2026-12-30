@@ -6,6 +6,7 @@ import { registerHelloReviewIpc } from './ipc/register-hello-review-ipc';
 import { registerReviewIpc } from './ipc/register-review-ipc';
 import { registerTaggedHandoffIpc } from './ipc/register-tagged-handoff-ipc';
 import { registerVisitPracticeIpc } from './ipc/register-visit-practice-ipc';
+import { registerWorkspacePreviewIpc } from './ipc/register-workspace-preview-ipc';
 import { createGemmaFixtureStore } from './review/gemma-fixture-store';
 import { createGemmaAssignmentStore } from './review/gemma-assignment-store';
 import { createReviewResultStore } from './review/result-store';
@@ -36,6 +37,7 @@ void app.whenReady().then(async () => {
   registerTaggedHandoffIpc(app.isPackaged, userData);
   registerHelloReviewIpc(app.isPackaged, userData);
   registerVisitPracticeIpc(app.isPackaged, userData);
+  registerWorkspacePreviewIpc(app.isPackaged, userData);
   await createMainWindow(app.isPackaged, shouldRecoverRenderer);
 
   app.on('activate', () => {
