@@ -332,16 +332,17 @@ export async function runP1PackagedRuntimeAudit() {
       }
 
       return {
-        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'helloReview,review,runtime,taggedHandoff,visitPractice' &&
+        bridgeKeysExact: Object.keys(window.dosai).sort().join(',') === 'helloReview,review,runtime,taggedHandoff,visitPractice,workspacePreview' &&
           Object.keys(window.dosai.helloReview).sort().join(',') === 'getM1,getSnapshot,pairM1,sendM1,start,stop,stopM1' &&
           Object.keys(window.dosai.review).sort().join(',') ===
             'getGemmaAssignment,getGemmaFixture,getSession,importGemmaAssignment,importGemmaFixture,importReports,issueGemmaAssignment,prepare,recordReport,requestApproval,sendGemmaAssignment,stop,stopGemmaAssignment' &&
           Object.keys(window.dosai.taggedHandoff).sort().join(',') === 'getSnapshot,resume,start,stop' &&
-          Object.keys(window.dosai.visitPractice).sort().join(',') === 'acknowledge,getSnapshot,resume,start,stop',
+          Object.keys(window.dosai.visitPractice).sort().join(',') === 'acknowledge,getSnapshot,resume,start,stop' &&
+          Object.keys(window.dosai.workspacePreview).sort().join(',') === 'getSnapshot,join,reset,setConnected',
         frameBridgeUnavailable,
         frozenBridge: Object.isFrozen(window.dosai) && Object.isFrozen(window.dosai.runtime) &&
           Object.isFrozen(window.dosai.review) && Object.isFrozen(window.dosai.taggedHandoff) &&
-          Object.isFrozen(window.dosai.helloReview),
+          Object.isFrozen(window.dosai.helloReview) && Object.isFrozen(window.dosai.workspacePreview),
         inlineScriptBlocked: globalThis.__dosai_inline_probe === false,
         nodeGlobalsAbsent: typeof globalThis.require === 'undefined' && typeof globalThis.process === 'undefined',
         nodeImportRejected: await rejectedImport(),

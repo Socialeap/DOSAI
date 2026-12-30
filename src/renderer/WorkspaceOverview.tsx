@@ -2,6 +2,7 @@ import type { useHelloM1 } from './HelloM1Panel';
 import type { useVisitPractice } from './VisitPracticePanel';
 import { TeamDrawer } from './TeamDrawer';
 import { WorkspaceJump } from './WorkspaceJump';
+import { WorkspacePreviewDialog } from './WorkspacePreviewDialog';
 import { getWorkspaceStatus } from './workspace-status';
 import studioArtwork from './workspace-studio.webp?inline';
 import './workspace-overview.css';
@@ -64,8 +65,11 @@ export function WorkspaceOverview({ practice, hello }: {
     <section className="workspace-overview" aria-labelledby="workspace-title">
       <header className="workspace-overview-heading">
         <h2 id="workspace-title">Workspace</h2>
-        <TeamDrawer workspace={workspace} visit={practice.error ? undefined : practice.view}
-          hello={hello.error || hello.busy ? undefined : hello.view} />
+        <div className="workspace-view-actions">
+          <WorkspacePreviewDialog readiness={readiness} />
+          <TeamDrawer workspace={workspace} visit={practice.error ? undefined : practice.view}
+            hello={hello.error || hello.busy ? undefined : hello.view} />
+        </div>
       </header>
       <div className="workspace-overview-grid">
         <div className="workspace-studio">

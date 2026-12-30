@@ -9,8 +9,8 @@ const { DatabaseSync } = require('node:sqlite');
 const { tmpdir } = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const phases = ['complete', 'restore-and-stop', 'restore-stopped', 'm1-report', 'm1-completion-restore',
-  'm1-stop', 'm1-restore', 'm1-unknown', 'm1-unknown-restore'];
+const phases = ['workspace-preview', 'workspace-preview-restore', 'complete', 'restore-and-stop', 'restore-stopped',
+  'm1-report', 'm1-completion-restore', 'm1-stop', 'm1-restore', 'm1-unknown', 'm1-unknown-restore'];
 if (!process.versions.electron) {
   assert.equal(process.platform, 'darwin');
   assert.equal(process.versions.node, '24.18.0');
@@ -100,6 +100,84 @@ if (!process.versions.electron) {
     }
     const click = index => clickFocused('Hello action ' + index,
       panel + '.querySelectorAll("button")[' + index + '].click()');
+    if (phase.startsWith('workspace-preview')) {
+      const preview = 'document.querySelector(".spatial-preview")';
+      const all = ['local-lead', 'gemma-reviewer', 'researcher', 'designer', 'planner'];
+      const hasLayout = async (count) => {
+        for (let attempt = 0; attempt < 80; attempt++) {
+          const ids = await read('[...' + preview + '.querySelectorAll("[data-area]")].map(row => row.dataset.area)');
+          const settled = await read(preview + '.querySelector("canvas")?.dataset.motion === "settled"');
+          if (ids.length === count && settled) {
+            assert.deepEqual(ids, all.slice(0, count));
+            assert.equal(await read(preview + '.dataset.layout'), String(count));
+            return;
+          }
+          await delay(30);
+        }
+        assert.fail('Workspace preset did not settle at ' + count + ' areas');
+      };
+      const revisions = () => {
+        const db = new DatabaseSync(join(dir, 'workspace-preview', 'roster.sqlite'), { readOnly: true });
+        try { return db.prepare('SELECT count(*) AS total FROM checkpoints').get().total; }
+        finally { db.close(); }
+      };
+      async function pressPreview(label, selector) {
+        await clickFocused(label, '(() => { const button = document.querySelector(' + JSON.stringify(selector) +
+          '); button.focus(); button.click(); })()');
+      }
+
+      await pressPreview('open workspace preview', '.preview-trigger');
+      if (phase.endsWith('restore')) {
+        await hasLayout(5);
+        assert.equal(revisions(), 5);
+        assert.deepEqual(await read('window.dosai.workspacePreview.getSnapshot()'),
+          JSON.parse(readFileSync(join(dir, 'saved-preview'), 'utf8')));
+        console.log('Five-area preset restored with the original roster and five saved revisions.');
+        await pressPreview('reset demo layout', '.preview-reset');
+        await hasLayout(2);
+        assert.equal(revisions(), 6);
+      } else {
+        await hasLayout(2);
+        await read(`(() => {
+          const canvas = document.querySelector('.preview-canvas');
+          window.previewGrowths = 0;
+          new MutationObserver(() => {
+            if (canvas.dataset.motion === 'growing') window.previewGrowths++;
+          }).observe(canvas, { attributes: true, attributeFilter: ['data-motion'] });
+        })()`);
+        for (const count of [3, 4, 5]) {
+          await pressPreview('add demo agent', '.preview-join');
+          await hasLayout(count);
+          assert.ok(await read('document.activeElement.matches(".preview-join")'));
+          assert.ok(await read(preview + '.querySelector("[data-area=local-lead] button").getAttribute("aria-pressed") === "true"'));
+        }
+        const reducedMotion = await read('matchMedia("(prefers-reduced-motion: reduce)").matches');
+        assert.equal(await read('window.previewGrowths'), reducedMotion ? 0 : 3);
+        assert.equal(revisions(), 3);
+        await read('window.dosai.workspacePreview.join("researcher")');
+        assert.equal(revisions(), 3);
+        assert.ok(await read('window.dosai.workspacePreview.join("unexpected").then(() => false, () => true)'));
+        await pressPreview('select Research study', '[data-area=researcher] button');
+        await pressPreview('disconnect Research study', '.preview-presence');
+        await waitFor('Demo disconnected', 'document.querySelector("[data-area=researcher]")');
+        await hasLayout(5);
+        await pressPreview('reconnect Research study', '.preview-presence');
+        await waitFor('Demo connected', 'document.querySelector("[data-area=researcher]")');
+        await hasLayout(5);
+        await read('window.dosai.workspacePreview.setConnected("researcher", true)');
+        assert.equal(revisions(), 5);
+        assert.equal(await read('window.previewGrowths'), reducedMotion ? 0 : 3);
+        assert.ok(await read(preview + '.querySelector("[data-area=researcher] button").getAttribute("aria-pressed") === "true"'));
+        console.log(reducedMotion ? 'All four presets used the reduced-motion path.' : 'Three animated joins completed with the original area IDs.');
+        console.log('Reconnect kept five areas and repeat requests did not create revisions.');
+        writeFileSync(join(dir, 'saved-preview'), JSON.stringify(await read('window.dosai.workspacePreview.getSnapshot()')),
+          { flag: 'wx', mode: 0o600 });
+      }
+      await pressPreview('close workspace preview', '.preview-close');
+      assert.ok(await read('!document.querySelector(".spatial-preview").open'));
+      assert.deepEqual(approvals, []);
+      return;
+    }
     if (phase === 'complete') {
       await waitFor('You’re all caught up', inbox);
       await waitFor('Local journal available', workspace);
