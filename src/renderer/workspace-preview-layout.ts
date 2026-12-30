@@ -1,13 +1,13 @@
-import type { WorkspacePreview } from '../contracts/workspace-preview';
+import { teamRoles, type TeamRoster } from '../contracts/team-roster';
 import { workspaceStations } from './workspace-status';
 
 // World coordinates are shared by all four camera presets.
 export const workAreas = {
   [workspaceStations.lead.id]: { name: 'Lead desk', accent: '#78dec5', x: -102, z: 64 },
   [workspaceStations.reviewer.id]: { name: 'Review booth', accent: '#d2a1eb', x: 63, z: -100 },
-  researcher: { name: 'Research study', accent: '#f2bd7d', x: -208, z: -66 },
-  designer: { name: 'Design bench', accent: '#b5b9f7', x: -64, z: -207 },
-  planner: { name: 'Planning table', accent: '#adce8e', x: 100, z: 100 },
+  researcher: { name: teamRoles.researcher.area, accent: '#f2bd7d', x: -208, z: -66 },
+  designer: { name: teamRoles.designer.area, accent: '#b5b9f7', x: -64, z: -207 },
+  planner: { name: teamRoles.planner.area, accent: '#adce8e', x: 100, z: 100 },
 } as const;
 export type WorkAreaId = keyof typeof workAreas;
 
@@ -21,13 +21,13 @@ const presets = {
 export type LayoutSize = keyof typeof presets;
 export type Viewpoint = { readonly x: number; readonly z: number; readonly scale: number };
 
-export function previewLayout(roster: WorkspacePreview) {
-  const size: LayoutSize = roster.agents.length === 3 ? 5 : roster.agents.length === 2 ? 4
-    : roster.agents.length === 1 ? 3 : 2;
+export function previewLayout(roster: TeamRoster) {
+  const size: LayoutSize = roster.members.length === 3 ? 5 : roster.members.length === 2 ? 4
+    : roster.members.length === 1 ? 3 : 2;
   return {
     size,
     camera: presets[size],
-    areas: [workspaceStations.lead.id, workspaceStations.reviewer.id, ...roster.agents.map(agent => agent.id)],
+    areas: [workspaceStations.lead.id, workspaceStations.reviewer.id, ...roster.members],
   };
 }
 

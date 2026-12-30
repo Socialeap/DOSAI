@@ -95,15 +95,7 @@
 .preview-area-list [data-area="researcher"] .preview-area-marker { background: #8a6546; border-color: #f2bd7d; }
 .preview-area-list [data-area="designer"] .preview-area-marker { background: #5e6592; border-color: #b5b9f7; }
 .preview-area-list [data-area="planner"] .preview-area-marker { background: #5c734f; border-color: #adce8e; }
-.preview-area-list [data-connected="false"] .preview-area-marker { background: #343e50; border-color: #a3b0c3; }
-
-.preview-controls { display: grid; gap: 7px; }
-.preview-controls .preview-join { color: #102922; background: #9de5cb; border-color: #9de5cb; }
-.preview-controls button[aria-disabled="true"] { opacity: .65; cursor: default; }
-.preview-controls .preview-join[aria-disabled="true"] { background: #354a50; color: #d2dcde; border-color: #455269; }
-.preview-controls .preview-reset { border-color: transparent; background: transparent; color: #bdcbdb; }
 .preview-notice { margin: 0; padding: 14px 19px; color: #edcfaa; }
-.preview-notice button { margin-left: 10px; }
 
 @media (max-width: 740px) {
   .preview-body { grid-template-columns: minmax(0, 1fr); }

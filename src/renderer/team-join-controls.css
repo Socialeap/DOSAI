@@ -1,0 +1,16 @@
+.team-join-controls {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #405064;
+}
+.team-drawer :is(.team-join-controls, .team-join-loading) { margin-bottom: 14px; }
+.team-join-controls :is(select, button) { width: 100%; }
+.team-join-controls select { background: #202937; border-color: #455269; }
+.team-join-controls p, .team-join-loading { margin: 0; color: #bdcbdb; font-size: 13px; }
+.team-drawer .team-join, .spatial-preview .team-join {
+  color: #102922;
+  background: #9de5cb;
+  border-color: #9de5cb;
+}
+.team-join[aria-disabled="true"] { opacity: .65; cursor: default; }

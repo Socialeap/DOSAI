@@ -88,13 +88,14 @@ references do not change phase status, accepted evidence, or runtime authority.
 
 The existing workspace adds an offline 3D preview with four camera presets for
 two through five work areas. Stable workstation coordinates keep the two
-existing areas pinned while the floor expands for each additional demo agent.
-The preview roster is stored in a dedicated local fixture journal. Joining or
-reconnecting a demo agent changes only that roster. Relaunch restores the
-saved layout directly, and reduced-motion preferences skip the transition.
-
-The live workspace retains its existing journal reads and native approvals.
-Live agent enrollment, M1 reruns, and shared-tool work remain on hold.
+existing areas pinned while the floor expands for each approved Team role.
+The Team drawer and 3D workspace share a local roster of owner-approved roles.
+A native Join approval saves the exact role before its area appears. The
+roster grants a work area only, and excludes prior demo records. Relaunch
+restores the saved layout directly, and reduced-motion preferences skip the
+transition. The existing review approvals and journal reads retain their
+current paths. Live agent enrollment, M1 reruns, and shared-tool work remain
+on hold.
 
 ## Phase Rollup
 
