@@ -1,5 +1,6 @@
 import type { useHelloM1 } from './HelloM1Panel';
 import type { useVisitPractice } from './VisitPracticePanel';
+import { TeamDrawer } from './TeamDrawer';
 import { WorkspaceJump } from './WorkspaceJump';
 import { getWorkspaceStatus } from './workspace-status';
 import studioArtwork from './workspace-studio.webp?inline';
@@ -52,15 +53,20 @@ export function WorkspaceOverview({ practice, hello }: {
   readonly practice: Practice;
   readonly hello: ReturnType<typeof useHelloM1>;
 }) {
-  const { inbox, readiness } = getWorkspaceStatus({
+  const workspace = getWorkspaceStatus({
     visit: practice.view, visitPending: practice.pending, visitError: practice.error,
     m1: hello.view, m1Busy: hello.busy, m1Error: !!hello.error, now: Date.now(),
   });
+  const { inbox, readiness } = workspace;
   const checking = !practice.view || !hello.view || hello.busy;
 
   return (
     <section className="workspace-overview" aria-labelledby="workspace-title">
-      <h2 id="workspace-title">Workspace</h2>
+      <header className="workspace-overview-heading">
+        <h2 id="workspace-title">Workspace</h2>
+        <TeamDrawer workspace={workspace} visit={practice.error ? undefined : practice.view}
+          hello={hello.error || hello.busy ? undefined : hello.view} />
+      </header>
       <div className="workspace-overview-grid">
         <div className="workspace-studio">
           <img src={studioArtwork} width="1344" height="896" alt="" />

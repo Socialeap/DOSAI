@@ -68,6 +68,23 @@ The [v1 agent connection end state](../product/v1-agent-connection-end-state.md)
 records the owner's GitHub/local MCP/repository fallback requirement. These
 references do not change phase status, accepted evidence, or runtime authority.
 
+## Team drawer
+
+1. **Read-only workspace view.** Build on PR #186's station identities and
+   existing Visit preferences and Hello! snapshots. Show agent and Mac status,
+   current task progress, and saved results in a dismissible drawer. Keep
+   approval requests and confirmations in their existing native flows. Verify
+   drawer navigation and match the 10-action native workflow in offline M4 QA
+   through the workload gate.
+2. **Live activity history.** Extend the view after the applicable packet and
+   journal contracts are accepted. Verify continuity across reconnect and
+   relaunch, including duplicate and stale event handling.
+3. **Messaging pilot.** Start with one owner-approved adapter and recipient
+   after the applicable P5, P7, and P10 gates. Review group delivery separately.
+
+The current work is limited to the first step. M1 reruns and shared-tool work
+remain on hold.
+
 ## Phase Rollup
 
 **Deadline planning:** The owner selected a working private beta for supervised
