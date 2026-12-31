@@ -103,6 +103,8 @@ export function VisitPracticePanel({ practice }: { readonly practice: ReturnType
           <WorkspaceJump target="workspace-inbox-title">Go to practice controls <span aria-hidden="true">↑</span></WorkspaceJump>}
       </div>
       {!!view?.findings.length && <div className="practice-results">
+        {view.activity.some(item => item.kind === 'receipt') &&
+          <h3 id="visit-receipt" tabIndex={-1}>Saved receipt</h3>}
         <ul aria-label="Visit preferences lead inbox">
           {view.findings.map(item => <li key={item.deliveryId}>
             <div><b>{reviewerNames[item.task]} · {item.acknowledged ? 'Acknowledged' : 'Pending'}</b><p>{item.note}</p></div>

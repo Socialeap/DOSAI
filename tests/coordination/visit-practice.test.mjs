@@ -88,6 +88,7 @@ test('interruption, declined and approved scoped Resume, and one durable grouped
   const complete = await resumed;
   assert.equal(complete.tasks.test, 'Done');
   assert.match(complete.findings[1].note, /2\/2/);
+  assert.equal(complete.activity.some(item => item.kind === 'receipt'), false);
   const ids = complete.findings.map(finding => finding.deliveryId);
   const before = plans.length;
   assert.equal((await practice.acknowledge([ids[0], ids[0]])).pending, 2);
@@ -95,6 +96,7 @@ test('interruption, declined and approved scoped Resume, and one durable grouped
   assert.equal((await practice.acknowledge(ids)).pending, 0);
   const acknowledgedActivity = practice.getSnapshot().activity;
   assert.equal(acknowledgedActivity[0].label, 'Both findings acknowledged');
+  assert.equal(acknowledgedActivity.filter(item => item.kind === 'receipt').length, 1);
   assert.equal(new Set(acknowledgedActivity.map(item => item.id)).size, 7);
   assert.equal(plans.length, before + 1);
   assert.equal(plans.at(-1).plan.mode, 'offline-lead-batch-acknowledgment');

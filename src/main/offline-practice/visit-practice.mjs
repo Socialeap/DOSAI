@@ -52,7 +52,7 @@ function practiceActivity(saved, number) {
   }));
   const findings = saved.leadInbox?.items ?? [];
   if (findings.length === 2 && findings.every(item => item.acknowledged)) {
-    activity.push({ id: `visit-${number}-receipt`, label: 'Both findings acknowledged' });
+    activity.push({ id: `visit-${number}-receipt`, label: 'Both findings acknowledged', kind: 'receipt' });
   }
   if (saved.phase === 'stopped') activity.push({ id: `visit-${number}-stop`, label: 'Session stopped' });
   return activity.slice(-12).reverse();
