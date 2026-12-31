@@ -105,7 +105,7 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
         <div className="actions">
           {!active && !busy && !ready && <button disabled={(!standby && view?.pairing !== 'armed') || !!error}
             onClick={() => void act('pair')}>Connect M1</button>}
-          {!active && !busy && <button disabled={!ready || !!error}
+          {!active && !busy && <button id="hello-m1-send" disabled={!ready || !!error}
             onClick={() => void act('send')}>Send Hello! to M1</button>}
           {(active || standby || pending || busy || error) && <button onClick={() => void act('stop')}>Stop M1 review</button>}
         </div>
@@ -128,7 +128,7 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
         <summary>{prior ? 'Previous approval fingerprint' : 'Approval fingerprint'}</summary><code>{view.digest}</code>
       </details>}
       {error && <div role="alert" className="error">{error}{' '}
-        <button onClick={checkStatus}>Check status</button></div>}
+        <button id="hello-m1-check-status" onClick={checkStatus}>Check status</button></div>}
     </section>
   );
 }

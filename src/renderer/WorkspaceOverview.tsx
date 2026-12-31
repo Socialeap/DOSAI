@@ -4,7 +4,7 @@ import { TeamDrawer } from './TeamDrawer';
 import { useTeamRoster } from './TeamJoinControls';
 import { WorkspaceJump } from './WorkspaceJump';
 import { WorkspacePreviewDialog } from './WorkspacePreviewDialog';
-import { getWorkspaceStatus } from './workspace-status';
+import { getWorkspaceStatus, workspaceInboxTarget } from './workspace-status';
 import studioArtwork from './workspace-studio.webp?inline';
 import './workspace-overview.css';
 
@@ -13,20 +13,21 @@ type WorkspaceStatus = ReturnType<typeof getWorkspaceStatus>;
 type InboxItem = WorkspaceStatus['inbox'][number];
 
 function InboxAction({ item, practice }: { readonly item: InboxItem; readonly practice: Practice }) {
+  const id = workspaceInboxTarget(item, 'action');
   switch (item.action) {
     case 'waiting':
       return null;
     case 'view-visit':
     case 'view-handoff':
-      return <WorkspaceJump target={item.station.heading}>
+      return <WorkspaceJump id={id} target={item.station.heading}>
         {item.action === 'view-visit' ? 'View Visit preferences' : 'View Hello! handoff'} <span aria-hidden="true">↘</span>
       </WorkspaceJump>;
     case 'check-practice':
-      return <button type="button" onClick={practice.checkStatus}>Check status</button>;
+      return <button id={id} type="button" onClick={practice.checkStatus}>Check status</button>;
     case 'resume':
     case 'acknowledge': {
       const action = item.action;
-      return <button className="primary" type="button" disabled={!!practice.pending}
+      return <button id={id} className="primary" type="button" disabled={!!practice.pending}
         onClick={() => void practice.act(action)}>
         {action === 'resume' ? 'Resume review' : 'Confirm receipt of 2 findings'}
       </button>;
@@ -68,7 +69,7 @@ export function WorkspaceOverview({ practice, hello }: {
       <header className="workspace-overview-heading">
         <h2 id="workspace-title">Workspace</h2>
         <div className="workspace-view-actions">
-          <WorkspacePreviewDialog readiness={readiness} team={team} />
+          <WorkspacePreviewDialog workspace={workspace} team={team} />
           <TeamDrawer workspace={workspace} team={team} visit={practice.error ? undefined : practice.view}
             hello={hello.error || hello.busy ? undefined : hello.view} />
         </div>
@@ -104,7 +105,7 @@ export function WorkspaceOverview({ practice, hello }: {
                 <li key={item.id} data-inbox-item={item.id}>
                   <span className="workspace-item-device">{item.station.machine}</span>
                   <div>
-                    <h4>{item.title}</h4>
+                    <h4 id={workspaceInboxTarget(item, 'title')} tabIndex={-1}>{item.title}</h4>
                     <p>{item.detail}</p>
                     <InboxAction item={item} practice={practice} />
                   </div>

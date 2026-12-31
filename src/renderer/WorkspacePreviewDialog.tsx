@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react';
 import { TeamJoinControls, type useTeamRoster } from './TeamJoinControls';
 import { previewLayout, workAreas, type WorkAreaId } from './workspace-preview-layout';
+import { WorkspaceJump } from './WorkspaceJump';
 import { WorkspaceScene } from './WorkspaceScene';
 import type { getWorkspaceStatus } from './workspace-status';
 import './workspace-preview.css';
 
-type Readiness = ReturnType<typeof getWorkspaceStatus>['readiness'];
+type WorkspaceStatus = ReturnType<typeof getWorkspaceStatus>;
 
-export function WorkspacePreviewDialog({ readiness, team }: {
-  readonly readiness: Readiness;
+export function WorkspacePreviewDialog({ workspace, team }: {
+  readonly workspace: WorkspaceStatus;
   readonly team: ReturnType<typeof useTeamRoster>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -17,6 +18,8 @@ export function WorkspacePreviewDialog({ readiness, team }: {
   const [selected, setSelected] = useState<WorkAreaId>('local-lead');
   const roster = team.roster;
   const layout = roster && previewLayout(roster);
+  const station = workspace.readiness.find(card => card.station.id === selected)?.station;
+  const task = station && workspace.tasks[station.id];
 
   function open() {
     dialog.current?.showModal();
@@ -46,7 +49,7 @@ export function WorkspacePreviewDialog({ readiness, team }: {
               <ul className="preview-area-list">
                 {layout.areas.map(id => {
                   const data = workAreas[id];
-                  const station = readiness.find(card => card.station.id === id);
+                  const station = workspace.readiness.find(card => card.station.id === id);
                   return <li key={id} data-area={id}>
                     <button type="button" aria-pressed={id === selected} onClick={() => setSelected(id)}>
                       <span className="preview-area-marker" aria-hidden="true" />
@@ -55,6 +58,17 @@ export function WorkspacePreviewDialog({ readiness, team }: {
                   </li>;
                 })}
               </ul>
+              {task && (
+                <section className="preview-task" data-area-task={selected}>
+                  <h5>{task.name}</h5>
+                  <p className="preview-task-status" role="status">{task.status}</p>
+                  {task.result && <p>{task.result}</p>}
+                  {task.attention && task.attention !== task.status && <p>{task.attention}</p>}
+                  <WorkspaceJump className="preview-task-link" beforeJump={() => dialog.current?.close()} target={task.target}>
+                    {task.attention ? 'View action' : 'View task'} <span aria-hidden="true">↗</span>
+                  </WorkspaceJump>
+                </section>
+              )}
               <TeamJoinControls team={team} />
             </section>
           </div>
