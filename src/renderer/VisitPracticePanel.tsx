@@ -4,7 +4,7 @@ import { PracticeScene } from './PracticeScene';
 import { WorkspaceJump } from './WorkspaceJump';
 import './hello-practice.css';
 
-const reviewerNames = { review: 'Baseline reviewer', test: 'Patch verifier' };
+export const reviewerNames = { review: 'Baseline reviewer', test: 'Patch verifier' };
 export type VisitPracticeAction = 'start' | 'resume' | 'stop' | 'acknowledge';
 
 export function useVisitPractice() {
@@ -14,6 +14,7 @@ export function useVisitPractice() {
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
   const inFlight = useRef<VisitPracticeAction | undefined>(undefined);
+  const pendingFindings = view?.findings.filter(item => !item.acknowledged) ?? [];
 
   useEffect(() => {
     const ticket = generation.current;
@@ -35,9 +36,8 @@ export function useVisitPractice() {
 
   async function act(action: VisitPracticeAction) {
     if (inFlight.current && (action !== 'stop' || inFlight.current === 'stop')) return;
-    const unread = view?.findings.filter(item => !item.acknowledged) ?? [];
-    const [first, second] = unread;
-    if (action === 'acknowledge' && (!first || !second || unread.length !== 2)) return;
+    const [first, second] = pendingFindings;
+    if (action === 'acknowledge' && (!first || !second || pendingFindings.length !== 2)) return;
     const ticket = ++generation.current;
     inFlight.current = action;
     setPending(action);
@@ -70,7 +70,7 @@ export function useVisitPractice() {
     setRefresh(value => value + 1);
   }
 
-  return { view, pending, error, act, checkStatus };
+  return { view, pendingFindings, pending, error, act, checkStatus };
 }
 
 export function VisitPracticePanel({ practice }: { readonly practice: ReturnType<typeof useVisitPractice> }) {
