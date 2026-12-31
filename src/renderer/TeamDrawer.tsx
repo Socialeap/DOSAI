@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { M1HelloView } from '../contracts/hello-review';
 import type { VisitPracticeView } from '../contracts/visit-practice';
 import { teamRoles, type TeamRoleId } from '../contracts/team-roster';
 import type { getWorkspaceStatus } from './workspace-status';
 import { TeamJoinControls, type useTeamRoster } from './TeamJoinControls';
+import { WorkspaceJump } from './WorkspaceJump';
 import './team-drawer.css';
 
 type WorkspaceStatus = ReturnType<typeof getWorkspaceStatus>;
@@ -22,13 +23,15 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
   readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity'> | undefined;
 }) {
   const [filter, setFilter] = useState<StationId | TeamRoleId | 'all'>('all');
+  const drawer = useRef<HTMLElement>(null);
   const members = workspace.readiness.filter(({ station }) => filter === 'all' || filter === station.id);
   const addedRoles = team.roster?.members ?? [];
+  const receiptId = visit?.activity.find(item => item.kind === 'receipt')?.id;
 
   return (
     <>
       <button className="team-trigger" type="button" popoverTarget="team-drawer">Open Team</button>
-      <aside id="team-drawer" className="team-drawer" popover="auto" aria-labelledby="team-title">
+      <aside ref={drawer} id="team-drawer" className="team-drawer" popover="auto" aria-labelledby="team-title">
         <header className="team-drawer-header">
           <div>
             <h3 id="team-title">Team</h3>
@@ -82,7 +85,17 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
                   <div className="team-history">
                     <h5>Recent activity</h5>
                     <ol aria-label={`${station.role} journal activity`} aria-live="polite" aria-relevant="additions">
-                      {activity.map(item => <li key={item.id} data-activity-id={item.id}>{item.label}</li>)}
+                      {activity.map(item => (
+                        <li key={item.id} data-activity-id={item.id}>
+                          {item.label}
+                          {local && item.id === receiptId && <>
+                            {' '}
+                            <WorkspaceJump target="visit-receipt" beforeJump={() => drawer.current?.hidePopover()}>
+                              View receipt
+                            </WorkspaceJump>
+                          </>}
+                        </li>
+                      ))}
                     </ol>
                   </div>
                 )}

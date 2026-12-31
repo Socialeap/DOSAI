@@ -5,7 +5,7 @@ export type VisitTaskStatus = 'Waiting' | 'Working' | 'Waiting to resume' | 'Don
 export type VisitFindingIds = readonly [string, string];
 
 export interface VisitPracticeView {
-  readonly activity: readonly TeamActivityEntry[];
+  readonly activity: readonly (TeamActivityEntry & { readonly kind?: 'receipt' })[];
   readonly phase: 'idle' | 'running' | 'complete' | 'stopped';
   readonly status: string;
   readonly active: boolean;
