@@ -19,7 +19,7 @@ const filters = [
 export function TeamDrawer({ workspace, team, visit, hello }: {
   readonly workspace: WorkspaceStatus;
   readonly team: ReturnType<typeof useTeamRoster>;
-  readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks' | 'activity'> | undefined;
+  readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks' | 'activity' | 'lastSavedReceipt'> | undefined;
   readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity'> | undefined;
 }) {
   const [filter, setFilter] = useState<StationId | TeamRoleId | 'all'>('all');
@@ -27,6 +27,7 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
   const members = workspace.readiness.filter(({ station }) => filter === 'all' || filter === station.id);
   const addedRoles = team.roster?.members ?? [];
   const receiptId = visit?.activity.find(item => item.kind === 'receipt')?.id;
+  const priorReceipt = visit?.lastSavedReceipt && visit.lastSavedReceipt.id !== receiptId;
 
   return (
     <>
@@ -80,6 +81,13 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
                   )}
                   {attention && <p className="team-attention">In Needs you · {attention.title}</p>}
                 </div>
+                {local && priorReceipt && (
+                  <div className="team-history">
+                    <WorkspaceJump target="visit-receipt" beforeJump={() => drawer.current?.hidePopover()}>
+                      Last saved receipt
+                    </WorkspaceJump>
+                  </div>
+                )}
                 {activity === null && <p className="team-history">Saved activity unavailable</p>}
                 {!!activity?.length && (
                   <div className="team-history">

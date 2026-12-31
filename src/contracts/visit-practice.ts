@@ -6,6 +6,11 @@ export type VisitFindingIds = readonly [string, string];
 
 export interface VisitPracticeView {
   readonly activity: readonly (TeamActivityEntry & { readonly kind?: 'receipt' })[];
+  readonly lastSavedReceipt?: {
+    readonly id: string;
+    readonly rehearsal: number;
+    readonly findings: readonly { readonly task: VisitTask; readonly note: string }[];
+  };
   readonly phase: 'idle' | 'running' | 'complete' | 'stopped';
   readonly status: string;
   readonly active: boolean;

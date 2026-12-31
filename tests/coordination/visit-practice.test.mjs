@@ -139,3 +139,54 @@ test('Stop seals the saved run, preserves the baseline and bars Resume after rel
   assert.equal(approvals, 2);
   assert.equal(store(root, db => db.prepare('SELECT count(*) AS count FROM lead_delivery').get()).count, 1);
 });
+
+test('the last confirmed receipt survives a stopped rehearsal, Cancel and relaunch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dosai-last-saved-receipt-'));
+  let approveReceipt = true;
+  const confirm = plan => plan.mode !== 'offline-lead-batch-acknowledgment' || approveReceipt;
+  let practice = openVisitPractice(root, confirm, { verifyDelayMs: 0 });
+  t.after(async () => {
+    await practice.close();
+    rmSync(root, { recursive: true });
+  });
+
+  assert.equal(practice.getSnapshot().lastSavedReceipt, undefined);
+  const first = await practice.start();
+  const confirmed = await practice.acknowledge(first.findings.map(item => item.deliveryId));
+  const receipt = confirmed.lastSavedReceipt;
+  assert.equal(receipt.rehearsal, 1);
+  assert.deepEqual(receipt.findings, first.findings.map(({ task, note }) => ({ task, note })));
+  await practice.close();
+
+  practice = openVisitPractice(root, confirm, { verifyDelayMs: 3_000 });
+  const next = practice.start();
+  const running = await checkpoint(practice);
+  assert.deepEqual(running.lastSavedReceipt, receipt);
+  assert.equal(running.activity.some(item => item.kind === 'receipt'), false);
+  practice.stop();
+  await next;
+  await practice.close();
+
+  practice = openVisitPractice(root, confirm, { verifyDelayMs: 0 });
+  const third = await practice.start();
+  assert.deepEqual(third.lastSavedReceipt, receipt);
+  const thirdIds = third.findings.map(item => item.deliveryId);
+  assert.ok(thirdIds.every(id => first.findings.every(item => item.deliveryId !== id)));
+  approveReceipt = false;
+  const cancelled = await practice.acknowledge(thirdIds);
+  assert.equal(cancelled.pending, 2);
+  assert.deepEqual(cancelled.lastSavedReceipt, receipt);
+  assert.equal(cancelled.activity.some(item => item.kind === 'receipt'), false);
+  await practice.close();
+
+  practice = openVisitPractice(root, confirm);
+  const restored = practice.getSnapshot();
+  assert.deepEqual(restored.lastSavedReceipt, receipt);
+  assert.deepEqual(restored.findings, cancelled.findings);
+  assert.equal(restored.activity.some(item => item.kind === 'receipt'), false);
+  approveReceipt = true;
+  const latest = await practice.acknowledge(thirdIds);
+  assert.equal(latest.lastSavedReceipt.rehearsal, 3);
+  assert.notEqual(latest.lastSavedReceipt.id, receipt.id);
+  assert.equal(latest.activity.filter(item => item.kind === 'receipt').length, 1);
+});
