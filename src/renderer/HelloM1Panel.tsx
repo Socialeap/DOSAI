@@ -92,6 +92,7 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
   const prior = !!view?.pairing && !!view.digest && !active;
   const denied = !prior && view?.progress === 'denied';
   const legacy = view?.status === 'complete' && !view.progress && !prior;
+  const examples = !busy && !error ? view?.leadReportExamples : undefined;
   const step = !view || error ? 0 : prior ? (ready ? 1 : 0) : view.status === 'complete' ? 4 :
     view.progress === 'approved' || view.progress === 'approved-held' ? 3 : view.progress && view.progress !== 'transferring' ? 2 :
     ready || view.digest ? 1 : 0;
@@ -120,10 +121,21 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
           view ? describe(view) : 'Checking local status…'}</strong>
         {pending && !active && !error && <span>{seconds}s remaining</span>}
       </div>
+      {examples && <h3 id="hello-lead-report" tabIndex={-1}>Saved Hello! report</h3>}
       {view?.recommendation && <p className="hello-summary" data-lead-delivery={view.leadDeliveryId}>
         {prior ? 'Previous report · ' : ''}{view.leadDeliveryId && 'Local lead received report · '}
         {view.reportStatus} · {view.findings} reported · {view.recommendation}
       </p>}
+      {examples && (examples.length > 0 ? <div className="practice-results">
+        <ul aria-label="Hello! report examples">
+          {examples.map(({ kind, sample, limit }) => <li key={kind}>
+            <div>
+              <b>{kind === 'respect-limit' ? 'Label exceeds the limit' : 'An emoji is split'}</b>
+              <p>Sample label “{sample}” · Limit {limit}</p>
+            </div>
+          </li>)}
+        </ul>
+      </div> : <p>No examples reported.</p>)}
       {view?.digest && <details key={view.digest} open={view.status === 'waiting'}>
         <summary>{prior ? 'Previous approval fingerprint' : 'Approval fingerprint'}</summary><code>{view.digest}</code>
       </details>}

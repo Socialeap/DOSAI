@@ -564,6 +564,8 @@ for (const scenario of ['success', 'deny', 'stop', 'no-approval', 'failure', 'af
       assert.equal(saved.progress, scenario === 'after-approval-failure' ? 'approved-held' : scenario === 'deny' ? 'denied' :
         ['success', 'stop'].includes(scenario) ? 'approved' : 'failed');
       assert.equal(saved.findings, scenario === 'success' ? 1 : undefined);
+      assert.deepEqual(saved.leadReportExamples, scenario === 'success'
+        ? [{ kind: 'respect-limit', sample: 'AAA', limit: 2 }] : undefined);
       assert.equal(saved.digest, queued.digest);
       reopen();
       assert.deepEqual(await api.getM1(), saved);
@@ -590,14 +592,14 @@ function leadEntries(root) {
   }
 }
 
-function completedFixture(store) {
+function completedFixture(store, response = reply) {
   const link = store.offer();
   store.queue(store.proposal());
   const assignment = store.claim(link);
   link.close();
   const { assignmentId, assignmentSha256, planSha256 } = assignment;
   const receipt = { status: 'COMPLETED', modelLaunchAttempted: true, planSha256, assignmentId, assignmentSha256,
-    workerIO: { stdoutBytes: reply.length, stderrBytes: 0 }, report: parseModelReply(assignment, reply) };
+    workerIO: { stdoutBytes: response.length, stderrBytes: 0 }, report: parseModelReply(assignment, response) };
   store.accept(link, receipt);
   return { link, receipt };
 }
@@ -609,6 +611,7 @@ test('the local lead recovers a pending completion after reopen and stores it on
   assert.equal((await api.getM1()).status, 'idle');
   const { link, receipt } = completedFixture(store);
   assert.deepEqual(leadEntries(root), []);
+  assert.equal(store.snapshot().leadReportExamples, undefined);
 
   reopen();
   const restored = await api.getM1();
@@ -640,7 +643,7 @@ test('a new assignment retains the preceding unobserved completion before queuei
   t.after(() => store.close());
   const first = completedFixture(store);
   assert.deepEqual(leadEntries(root), []);
-  const second = completedFixture(store);
+  const second = completedFixture(store, bytes({ status: 'clean', examples: [] }));
   const [savedFirst] = leadEntries(root);
   assert.equal(savedFirst.assignmentSha256, first.receipt.assignmentSha256);
   const next = await api.getM1();
@@ -648,6 +651,7 @@ test('a new assignment retains the preceding unobserved completion before queuei
   assert.equal(records.length, 2);
   assert.equal(records[1].assignmentSha256, second.receipt.assignmentSha256);
   assert.notEqual(records[0].deliveryId, next.leadDeliveryId);
+  assert.deepEqual(next.leadReportExamples, []);
   assert.deepEqual(dialogs, []);
 });
 

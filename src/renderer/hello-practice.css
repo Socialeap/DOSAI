@@ -169,8 +169,8 @@
 }
 .practice-steps .done span:first-child { background: #143c3c; }
 .practice-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#visit-receipt { margin: 15px 0 0; font-size: 16px; scroll-margin: 16px; }
-#visit-receipt:focus-visible { outline: 2px solid #f3e5ff; outline-offset: 3px; }
+:is(#visit-receipt, #hello-lead-report) { margin: 15px 0 0; font-size: 16px; scroll-margin: 16px; }
+:is(#visit-receipt, #hello-lead-report):focus-visible { outline: 2px solid #f3e5ff; outline-offset: 3px; }
 .practice-results ul {
   list-style: none;
   display: grid;
@@ -190,6 +190,7 @@
   align-items: center;
 }
 .practice-results li p { font-size: 13px; }
+.hello-m1 .practice-results p { overflow-wrap: anywhere; }
 .practice-example { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--sub); }
 .practice-example span:first-child { overflow-wrap: anywhere; text-align: center; font-weight: 600; color: #eeeaff; }
 .practice-example strong {

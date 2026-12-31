@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openJournal } from '../tagged-handoff/relay-journal.mjs';
+import { assertion } from './hello-review.mjs';
 import { assignmentFor, check, summary, validateAssignment, validateReceipt } from './m1-contract.mjs';
 
 const fresh = (until, span) => Number.isSafeInteger(until) && until > Date.now() && until <= Date.now() + span;
@@ -281,7 +282,12 @@ export function openM1Store(root) {
       ...(outcome && { outcome }),
       ...(receipt && { reportStatus: receipt.report.status, findings: receipt.report.examples.length,
         recommendation: completion?.recommendation ?? summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
-      ...(completion && { leadDeliveryId: completion.deliveryId }),
+      ...(completion && {
+        leadDeliveryId: completion.deliveryId,
+        leadReportExamples: receipt.report.examples.map(example => ({
+          kind: assertion(example), sample: example.label.replaceAll('*', '😀'), limit: example.limit,
+        })),
+      }),
     };
   }
   function reviewActivity(entry) {
