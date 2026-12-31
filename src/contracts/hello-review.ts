@@ -1,5 +1,11 @@
 import type { TeamActivityEntry } from './team-activity';
 
+interface HelloReviewIssue {
+  readonly kind: 'respect-limit' | 'preserve-unicode';
+  readonly sample: string;
+  readonly limit: number;
+}
+
 export interface HelloReviewView {
   readonly number: number;
   readonly phase: 'idle' | 'approval' | 'assigning' | 'assigned' | 'reviewing' |
@@ -11,11 +17,7 @@ export interface HelloReviewView {
   readonly findings: number;
   readonly leadApproved: boolean;
   readonly reviewerApproved: boolean;
-  readonly issues: readonly {
-    readonly kind: 'respect-limit' | 'preserve-unicode';
-    readonly sample: string;
-    readonly limit: number;
-  }[];
+  readonly issues: readonly HelloReviewIssue[];
   readonly summary: string | null;
   readonly needsFollowUp: boolean;
 }
@@ -30,6 +32,7 @@ export interface M1HelloView {
   readonly digest?: string;
   readonly outcome?: 'completed' | 'stopped' | 'denied' | 'unknown';
   readonly leadDeliveryId?: string;
+  readonly leadReportExamples?: readonly HelloReviewIssue[];
   readonly reportSha256?: string;
   readonly reportStatus?: 'clean' | 'findings' | 'incomplete';
   readonly findings?: number;

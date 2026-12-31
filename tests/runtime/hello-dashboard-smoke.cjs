@@ -295,6 +295,7 @@ if (!process.versions.electron) {
       const deliveryId = () => read(m1 + '.querySelector("[data-lead-delivery]")?.dataset.leadDelivery ?? null');
       const drawer = 'document.getElementById("team-drawer")';
       const teamReviewer = drawer + '.querySelector("[data-station=gemma-reviewer]")';
+      const reportAction = drawer + '.querySelector("[data-station=local-lead] button[aria-controls=hello-lead-report]")';
       async function openTeam() {
         await read('document.querySelector(".team-trigger").click()');
         assert.ok(await read(drawer + '.matches(":popover-open")'));
@@ -308,18 +309,36 @@ if (!process.versions.electron) {
         try { return db.prepare('SELECT count(*) AS n FROM checkpoints').get().n; }
         finally { db.close(); }
       };
+      async function openSavedHelloReport() {
+        if (!(await read(drawer + '.matches(":popover-open")'))) await openTeam();
+        assert.equal(await read(reportAction + '?.textContent'), 'View Hello! report');
+        const approvalsBefore = approvals.slice();
+        await read(reportAction + '.click()');
+        assert.equal(await read('document.activeElement?.id'), 'hello-lead-report');
+        assert.equal(await read(drawer + '.matches(":popover-open")'), false);
+        const examples = await read(`Array.from(${m1}.querySelectorAll('[aria-label="Hello! report examples"] li'))
+          .map(item => [item.querySelector('b').textContent, item.querySelector('p').textContent])`);
+        assert.deepEqual(examples, [
+          ['Label exceeds the limit', 'Sample label “AAA” · Limit 2'],
+          ['An emoji is split', 'Sample label “😀AAAA” · Limit 4'],
+        ]);
+        assert.deepEqual(approvals, approvalsBefore);
+        assert.equal(deliveryCount(), 1);
+      }
       if (phase.endsWith('-restore')) {
         if (phase === 'm1-completion-restore') {
           await see('Local lead received report');
           await waitFor('Report received', reviewer);
-          await checkWorkArea('gemma-reviewer', 'Report received', 'View task', 'm1-heading', '1 saved finding');
+          await checkWorkArea('gemma-reviewer', 'Report received', 'View task', 'm1-heading', '2 saved findings');
           assert.equal(await deliveryId(), readFileSync(join(dir, 'lead-delivery'), 'utf8'));
           await openTeam();
           await waitFor('Hello! report saved', teamReviewer);
           assert.deepEqual(await activity(), JSON.parse(readFileSync(join(dir, 'team-activity'), 'utf8')));
+          await openSavedHelloReport();
         } else {
           await see(phase === 'm1-restore' ? 'Intake stopped' : 'Outcome unknown');
           assert.equal(await deliveryId(), null);
+          assert.equal(await read(reportAction), null);
         }
         assert.equal(deliveryCount(), 1);
         assert.deepEqual(approvals, []);
@@ -370,7 +389,8 @@ if (!process.versions.electron) {
         await see('M1 approved · Waiting');
         await waitFor('Waiting for a report', reviewer);
         assert.equal(await read(inbox + '.querySelector("[data-inbox-item=hello-m1]")'), null);
-        const bytes = Buffer.from('{"status":"findings","examples":[{"label":"AAA","limit":2}]}');
+        assert.equal(await read(reportAction), null);
+        const bytes = Buffer.from('{"status":"findings","examples":[{"label":"AAA","limit":2},{"label":"*AAAA","limit":4}]}');
         const receipt = { assignmentId, assignmentSha256, planSha256, report: parseModelReply(assignment, bytes),
           status: 'COMPLETED', modelLaunchAttempted: true, workerIO: { stdoutBytes: bytes.length, stderrBytes: 0 } };
         if (phase === 'm1-report') {
@@ -400,6 +420,8 @@ if (!process.versions.electron) {
           } finally { reconnected.close(); }
           await waitFor('Report received', reviewer);
           assert.deepEqual(await activity(), rows);
+          await openSavedHelloReport();
+          await openSavedHelloReport();
           writeFileSync(join(dir, 'team-activity'), JSON.stringify(rows), { flag: 'wx', mode: 0o600 });
           writeFileSync(join(dir, 'lead-delivery'), id, { flag: 'wx', mode: 0o600 });
         } else if (phase === 'm1-unknown') {
@@ -407,11 +429,13 @@ if (!process.versions.electron) {
           await see('Outcome unknown');
           await waitFor('Check the M1 reviewer', inbox);
           assert.equal(await deliveryId(), null);
+          assert.equal(await read(reportAction), null);
           assert.throws(() => store.accept(link, receipt));
         } else {
           await press('Stop M1 review');
           await see('Intake stopped');
           await waitFor('Intake stopped', reviewer);
+          assert.equal(await read(reportAction), null);
           assert.throws(() => store.accept(link, receipt));
         }
         assert.deepEqual(approvals, ['Pair M1', 'Send to M1']);
