@@ -82,6 +82,8 @@ export function VisitPracticePanel({ practice }: { readonly practice: ReturnType
   const caption = view?.phase === 'stopped' ? 'Closed' : view?.phase === 'complete' ? 'Findings' : 'Fixture';
   const lead = view?.pending ? `${view.pending} pending` : view?.phase === 'complete' ? 'Receipt saved' :
     view?.phase === 'stopped' ? 'Session closed' : 'Coordinating';
+  const currentReceipt = view?.activity.some(item => item.kind === 'receipt');
+  const priorReceipt = !error && !currentReceipt ? view?.lastSavedReceipt : undefined;
 
   return (
     <section className="hello-panel hello-practice" aria-labelledby="visit-title" data-phase={stage}>
@@ -103,7 +105,7 @@ export function VisitPracticePanel({ practice }: { readonly practice: ReturnType
           <WorkspaceJump target="workspace-inbox-title">Go to practice controls <span aria-hidden="true">↑</span></WorkspaceJump>}
       </div>
       {!!view?.findings.length && <div className="practice-results">
-        {view.activity.some(item => item.kind === 'receipt') &&
+        {currentReceipt &&
           <h3 id="visit-receipt" tabIndex={-1}>Saved receipt</h3>}
         <ul aria-label="Visit preferences lead inbox">
           {view.findings.map(item => <li key={item.deliveryId}>
@@ -111,6 +113,15 @@ export function VisitPracticePanel({ practice }: { readonly practice: ReturnType
           </li>)}
         </ul>
       </div>}
+      {priorReceipt && <section className="practice-results" aria-labelledby="visit-receipt">
+        <h3 id="visit-receipt" tabIndex={-1}>Last saved receipt</h3>
+        <p>Rehearsal {priorReceipt.rehearsal} · Both findings acknowledged</p>
+        <ul aria-label="Findings in the last saved receipt">
+          {priorReceipt.findings.map(item => <li key={item.task}>
+            <div><b>{reviewerNames[item.task]} · Acknowledged</b><p>{item.note}</p></div>
+          </li>)}
+        </ul>
+      </section>}
     </section>
   );
 }

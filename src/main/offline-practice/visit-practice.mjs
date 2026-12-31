@@ -16,7 +16,7 @@ const roleConfig = Buffer.from(JSON.stringify({
 }));
 const identity = 't3-visit-preferences-v1';
 
-function privateProject(root, number, confirm, timing, create) {
+function openPracticeProject(root, number, create) {
   const file = join(root, `visit-${number}.sqlite`);
   if (create) {
     try {
@@ -30,7 +30,11 @@ function privateProject(root, number, confirm, timing, create) {
   if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
     throw new Error('Private practice store required.');
   }
-  const project = openProject(file, { mode: 'role-review', roleConfig });
+  return openProject(file, { mode: 'role-review', roleConfig });
+}
+
+function privateProject(root, number, confirm, timing, create) {
+  const project = openPracticeProject(root, number, create);
   try {
     const controller = createReviewController(project, () => {}, {
       confirm, roles: project.roleReview.roles, scope: visitScope, ...createVisitFixture(timing),
@@ -43,26 +47,52 @@ function privateProject(root, number, confirm, timing, create) {
   }
 }
 
-function practiceActivity(saved, number) {
+function savedReceipt(saved, number) {
+  const findings = saved?.leadInbox?.items ?? [];
+  if (saved?.deliveryUnconfirmed || findings.length !== 2 ||
+      !findings.every(item => item.acknowledged)) return undefined;
+  return {
+    id: `visit-${number}-receipt`,
+    rehearsal: number,
+    findings: findings.map(({ task, note }) => ({ task, note })),
+  };
+}
+
+function earlierReceipt(root, index, number) {
+  for (let prior = number - 1; prior > 0; prior--) {
+    const checkpoint = index.readAt(prior);
+    if (checkpoint?.state?.number !== prior || checkpoint.state.fixture !== identity) {
+      throw new Error('Invalid Visit preferences rehearsal index.');
+    }
+    const project = openPracticeProject(root, prior, false);
+    try {
+      const receipt = savedReceipt(project.snapshot(), prior);
+      if (receipt) return receipt;
+    } finally {
+      project.close();
+    }
+  }
+  return undefined;
+}
+
+function practiceActivity(saved, number, receipt) {
   if (!saved) return [];
   const tasks = { review: 'Baseline review', test: 'Patch verification' };
   const stages = { assignment: 'assigned', progress: 'checkpoint saved', result: 'result saved' };
   const activity = saved.events.map(({ sequence, task, type }) => ({
     id: `visit-${number}-${sequence}`, label: `${tasks[task]} ${stages[type]}`,
   }));
-  const findings = saved.leadInbox?.items ?? [];
-  if (findings.length === 2 && findings.every(item => item.acknowledged)) {
-    activity.push({ id: `visit-${number}-receipt`, label: 'Both findings acknowledged', kind: 'receipt' });
-  }
+  if (receipt) activity.push({ id: receipt.id, label: 'Both findings acknowledged', kind: 'receipt' });
   if (saved.phase === 'stopped') activity.push({ id: `visit-${number}-stop`, label: 'Session stopped' });
   return activity.slice(-12).reverse();
 }
 
-function projectView(saved, number) {
+function projectView(saved, number, priorReceipt) {
   const phase = saved?.phase ?? 'idle';
   const pending = saved?.leadInbox?.pending ?? 0;
   const active = saved?.active ?? false;
   const available = !active && !saved?.stopPending && !saved?.legacyInbox;
+  const receipt = savedReceipt(saved, number);
   function taskStatus(task) {
     const status = saved?.tasks[task]?.status;
     if (status === 'complete') return 'Done';
@@ -75,7 +105,8 @@ function projectView(saved, number) {
   if (phase === 'complete') status = pending ? 'Both findings saved together' : 'Both findings acknowledged';
   if (phase === 'running') status = active ? 'Review in progress' : 'Review interrupted';
   return {
-    activity: practiceActivity(saved, number),
+    activity: practiceActivity(saved, number, receipt),
+    lastSavedReceipt: receipt ?? priorReceipt,
     phase, pending, active, status: saved?.notice ?? status,
     canStart: available && !saved?.deliveryUnconfirmed && (phase === 'idle' || phase === 'stopped' || (phase === 'complete' && pending === 0)),
     canStop: Boolean(saved?.stopPending || active || phase === 'running' || (phase === 'complete' && pending)),
@@ -91,6 +122,7 @@ export function openVisitPractice(root, confirm, timing) {
   const index = openJournal(join(root, 'runs.sqlite'));
   let run;
   let number;
+  let priorReceipt;
   let closing;
   try {
     const { revision, state } = index.read();
@@ -99,15 +131,18 @@ export function openVisitPractice(root, confirm, timing) {
       throw new Error('Invalid Visit preferences rehearsal index.');
     }
     number = revision;
-    if (number) run = privateProject(root, number, confirm, timing, false);
+    if (number) {
+      run = privateProject(root, number, confirm, timing, false);
+      if (!savedReceipt(run.controller.view(), number)) priorReceipt = earlierReceipt(root, index, number);
+    }
   } catch (error) {
-    index.close();
+    try { run?.close(); } finally { index.close(); }
     throw error;
   }
 
   function getSnapshot() {
     if (index.read().revision !== number) throw new Error('Practice changed. Reopen DOSAI.');
-    return projectView(run?.controller.view(), number);
+    return projectView(run?.controller.view(), number, priorReceipt);
   }
 
   async function start() {
@@ -126,6 +161,7 @@ export function openVisitPractice(root, confirm, timing) {
       run?.close();
       run = candidate;
       number = next;
+      priorReceipt = saved.lastSavedReceipt;
     }
     await run.controller.run();
     return getSnapshot();
