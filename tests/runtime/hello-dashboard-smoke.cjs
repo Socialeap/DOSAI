@@ -113,6 +113,18 @@ if (!process.versions.electron) {
     }
     const click = index => clickFocused('Hello action ' + index,
       panel + '.querySelectorAll("button")[' + index + '].click()');
+    async function checkHomeStation(id, attention, target) {
+      const button = workspace + '.querySelector(".workspace-station[data-station=' + id + ']")';
+      await waitFor(attention, button);
+      assert.equal(await read(button + '.dataset.attention'), 'true');
+      assert.equal(await read(button + '.getAttribute("aria-controls")'), target);
+      const priorApprovals = [...approvals];
+      await read(button + '.click()');
+      assert.equal(await read('document.activeElement.id'), target);
+      assert.equal(win.webContents.getURL(), 'dosai://app/');
+      assert.deepEqual(approvals, priorApprovals);
+      console.log(id + ': 1 activation from the main workspace to ' + target + '; no approval opened.');
+    }
     async function checkWorkArea(id, status, label, target, result) {
       const dialog = 'document.querySelector(".spatial-preview")';
       const card = dialog + '.querySelector("[data-area-task=' + id + ']")';
@@ -255,6 +267,7 @@ if (!process.versions.electron) {
       assert.ok(await read(workspace + '.scrollWidth <= ' + workspace + '.clientWidth'));
       assert.deepEqual(await read('[...' + workspace + '.querySelectorAll(".workspace-station")]' +
         '.map(button => button.getAttribute("aria-controls"))'), ['mac-local-lead', 'mac-gemma-reviewer']);
+      assert.equal(await read(workspace + '.querySelectorAll(".workspace-station[data-attention=false]").length'), 2);
       await read(workspace + '.querySelector(".workspace-station").click()');
       assert.equal(await read('document.activeElement.id'), 'mac-local-lead');
       assert.equal(win.webContents.getURL(), 'dosai://app/');
@@ -329,6 +342,7 @@ if (!process.versions.electron) {
         await see('M1 connected');
         await waitFor('Review the Hello! transfer', inbox);
         if (phase === 'm1-report') {
+          await checkHomeStation('gemma-reviewer', 'Review the Hello! transfer', 'hello-m1-send');
           await checkWorkArea('gemma-reviewer', 'Ready for transfer review', 'View action', 'hello-m1-send');
         }
         await press('Send Hello! to M1');
@@ -345,6 +359,7 @@ if (!process.versions.electron) {
         await waitFor('Review Hello! on the M1', inbox);
         if (phase === 'm1-report') {
           await waitFor('M1 approval requested', teamReviewer);
+          await checkHomeStation('gemma-reviewer', 'Review Hello! on the M1', 'm1-heading');
           await checkWorkArea('gemma-reviewer', 'M1 approval requested', 'View action', 'm1-heading');
           await openTeam();
         }

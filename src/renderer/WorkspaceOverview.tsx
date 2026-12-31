@@ -77,13 +77,21 @@ export function WorkspaceOverview({ practice, hello }: {
       <div className="workspace-overview-grid">
         <div className="workspace-studio">
           <img src={studioArtwork} width="1344" height="896" alt="" />
-          {readiness.map(({ station, title }) => (
-            <WorkspaceJump className="workspace-station" key={station.id} data-station={station.id}
-              target={`mac-${station.id}`} aria-label={`${station.place} · ${station.machine} · ${title}`}>
-              <span className="workspace-station-light" aria-hidden="true" />
-              <span>{station.place}<small>{station.machine} · {station.role}</small></span>
-            </WorkspaceJump>
-          ))}
+          {readiness.map(({ station, title }) => {
+            const { attention, target } = workspace.tasks[station.id];
+            return (
+              <WorkspaceJump className="workspace-station" key={station.id} data-station={station.id}
+                data-attention={!!attention} target={attention ? target : `mac-${station.id}`}
+                aria-label={`${station.place} · ${station.machine} · ${attention ?? title}`}>
+                <span className="workspace-station-light" aria-hidden="true" />
+                <span>{station.place}
+                  <small>{attention ?? `${station.machine} · ${station.role}`}
+                    {attention && <span aria-hidden="true"> ↗</span>}
+                  </small>
+                </span>
+              </WorkspaceJump>
+            );
+          })}
         </div>
         <section className="workspace-inbox" aria-labelledby="workspace-inbox-title">
           <header>
