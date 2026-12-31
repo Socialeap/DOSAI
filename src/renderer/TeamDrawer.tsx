@@ -20,7 +20,7 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
   readonly workspace: WorkspaceStatus;
   readonly team: ReturnType<typeof useTeamRoster>;
   readonly visit: Pick<VisitPracticeView, 'phase' | 'status' | 'active' | 'tasks' | 'activity' | 'lastSavedReceipt'> | undefined;
-  readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity' | 'leadReportExamples'> | undefined;
+  readonly hello: Pick<M1HelloView, 'status' | 'findings' | 'activity' | 'leadReportExamples' | 'previousLeadReport'> | undefined;
 }) {
   const [filter, setFilter] = useState<StationId | TeamRoleId | 'all'>('all');
   const drawer = useRef<HTMLElement>(null);
@@ -88,10 +88,11 @@ export function TeamDrawer({ workspace, team, visit, hello }: {
                     </WorkspaceJump>
                   </div>
                 )}
-                {local && hello?.leadReportExamples && (
+                {local && (hello?.leadReportExamples || hello?.previousLeadReport) && (
                   <div className="team-history">
-                    <WorkspaceJump target="hello-lead-report" beforeJump={() => drawer.current?.hidePopover()}>
-                      View Hello! report
+                    <WorkspaceJump target={hello.leadReportExamples ? 'hello-lead-report' : 'hello-previous-report'}
+                      beforeJump={() => drawer.current?.hidePopover()}>
+                      {hello.leadReportExamples ? 'View Hello! report' : 'Previous Hello! report'}
                     </WorkspaceJump>
                   </div>
                 )}

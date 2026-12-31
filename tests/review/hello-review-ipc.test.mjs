@@ -652,7 +652,51 @@ test('a new assignment retains the preceding unobserved completion before queuei
   assert.equal(records[1].assignmentSha256, second.receipt.assignmentSha256);
   assert.notEqual(records[0].deliveryId, next.leadDeliveryId);
   assert.deepEqual(next.leadReportExamples, []);
+  assert.equal(next.previousLeadReport, undefined);
   assert.deepEqual(dialogs, []);
+});
+
+test('the previous confirmed report is read-only during a new handoff and after relaunch', async t => {
+  const { root, reopen, dialogs, decisions } = launch(t);
+  const store = openM1Store(join(root, 'hello-m1'));
+  t.after(() => store.close());
+  completedFixture(store);
+  const first = await api.getM1();
+  const deliveries = leadEntries(root);
+  assert.equal(deliveries.length, 1);
+  assert.equal(first.previousLeadReport, undefined);
+  const previous = {
+    deliveryId: first.leadDeliveryId, reportStatus: first.reportStatus,
+    recommendation: first.recommendation, examples: first.leadReportExamples,
+  };
+  const link = store.offer();
+  decisions.push(accept);
+  const queued = await api.sendM1();
+  link.close();
+  assert.equal(queued.status, 'queued');
+  assert.notEqual(queued.digest, first.digest);
+  assert.deepEqual(queued.previousLeadReport, previous);
+  assert.equal(queued.leadDeliveryId, undefined);
+  assert.equal(queued.reportSha256, undefined);
+
+  reopen();
+  const restored = await api.getM1();
+  assert.equal(restored.status, 'held');
+  assert.equal(restored.digest, queued.digest);
+  assert.deepEqual(restored.previousLeadReport, previous);
+  assert.deepEqual(await api.getM1(), restored);
+  assert.deepEqual(leadEntries(root), deliveries);
+  assert.equal(dialogs.length, 1);
+
+  const db = new DatabaseSync(join(root, 'hello-m1', 'lead-completions.sqlite'));
+  try {
+    db.prepare('UPDATE checkpoints SET snapshot = ?')
+      .run(JSON.stringify({ ...deliveries[0], reportSha256: '0'.repeat(64) }));
+  } finally { db.close(); }
+  const unchecked = await api.getM1();
+  assert.equal(unchecked.previousLeadReport, undefined);
+  assert.equal(unchecked.status, 'held');
+  assert.equal((await api.stopM1()).status, 'stopped');
 });
 
 test('a mismatched lead receipt fails closed before another assignment can be queued', async t => {

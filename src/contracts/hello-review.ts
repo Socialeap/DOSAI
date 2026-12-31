@@ -33,6 +33,12 @@ export interface M1HelloView {
   readonly outcome?: 'completed' | 'stopped' | 'denied' | 'unknown';
   readonly leadDeliveryId?: string;
   readonly leadReportExamples?: readonly HelloReviewIssue[];
+  readonly previousLeadReport?: {
+    readonly deliveryId: string;
+    readonly reportStatus: 'clean' | 'findings' | 'incomplete';
+    readonly recommendation: string;
+    readonly examples: readonly HelloReviewIssue[];
+  };
   readonly reportSha256?: string;
   readonly reportStatus?: 'clean' | 'findings' | 'incomplete';
   readonly findings?: number;

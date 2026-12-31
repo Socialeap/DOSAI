@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openJournal } from '../tagged-handoff/relay-journal.mjs';
@@ -55,10 +56,17 @@ function leadCompletion({ revision, state }) {
     findings: report.examples.length, recommendation: summary(report) };
 }
 
+function reportExamples(report) {
+  return report.examples.map(example => ({
+    kind: assertion(example), sample: example.label.replaceAll('*', '😀'), limit: example.limit,
+  }));
+}
+
 // Separate from rehearsal history. An operator offer cannot replace a saved review.
 // Each role owns one end of the link. Neither may resume a previous claim.
 export function openM1Store(root) {
   const reviews = openJournal(join(root, 'reviews.sqlite'));
+  const leadPath = join(root, 'lead-completions.sqlite');
   let links, pulses, leadInbox;
   try {
     links = openJournal(join(root, 'offers.sqlite'));
@@ -70,18 +78,23 @@ export function openM1Store(root) {
   }
   const read = () => decodeReview(reviews.read());
 
+  function confirmedSource(completion) {
+    check(Number.isSafeInteger(completion?.sourceRevision) && completion.sourceRevision > 0);
+    const source = reviews.readAt(completion.sourceRevision);
+    check(source && isDeepStrictEqual(completion, leadCompletion(decodeReview(source))));
+    return source;
+  }
+
   // The validated complete checkpoint is the durable source. The local lead
   // receives a bounded projection in its own journal. No model or send port
   // participates. A crash before this append is recovered by the next read.
   function deliverToLead(entry) {
     if (entry.state?.status !== 'complete') return undefined;
     const delivery = leadCompletion(entry);
-    leadInbox ??= openJournal(join(root, 'lead-completions.sqlite'));
+    leadInbox ??= openJournal(leadPath);
     const { revision, state } = leadInbox.read();
     if (revision) {
-      check(Number.isSafeInteger(state?.sourceRevision) && state.sourceRevision > 0);
-      const source = reviews.readAt(state.sourceRevision);
-      check(source && isDeepStrictEqual(state, leadCompletion(decodeReview(source))));
+      confirmedSource(state);
       if (state.sourceRevision === delivery.sourceRevision) return state;
       check(state.sourceRevision < delivery.sourceRevision);
     }
@@ -94,6 +107,24 @@ export function openM1Store(root) {
       const saved = leadInbox.read().state;
       check(isDeepStrictEqual(saved, delivery));
       return saved;
+    }
+  }
+
+  function previousLeadReport(entry) {
+    // An archive read must not recreate a missing completion or affect the current handoff.
+    if (!entry.state || entry.state.status === 'complete') return undefined;
+    try {
+      if (!leadInbox && !lstatSync(leadPath, { throwIfNoEntry: false })) return undefined;
+      leadInbox ??= openJournal(leadPath);
+      const { revision, state } = leadInbox.read();
+      if (!revision) return undefined;
+      const source = confirmedSource(state);
+      check(source.revision < entry.revision &&
+        source.state.assignment.assignmentId !== entry.state.assignment.assignmentId);
+      const { deliveryId, reportStatus, recommendation } = state;
+      return { deliveryId, reportStatus, recommendation, examples: reportExamples(source.state.receipt.report) };
+    } catch {
+      return undefined;
     }
   }
   function save({ revision, state }, status, expires = null, receipt = null) {
@@ -284,9 +315,7 @@ export function openM1Store(root) {
         recommendation: completion?.recommendation ?? summary(receipt.report), reportSha256: receipt.report.reportSha256 }),
       ...(completion && {
         leadDeliveryId: completion.deliveryId,
-        leadReportExamples: receipt.report.examples.map(example => ({
-          kind: assertion(example), sample: example.label.replaceAll('*', '😀'), limit: example.limit,
-        })),
+        leadReportExamples: reportExamples(receipt.report),
       }),
     };
   }
@@ -303,7 +332,9 @@ export function openM1Store(root) {
 
   function leadSnapshot(includeActivity) {
     const entry = read();
-    const current = view(entry, deliverToLead(entry));
+    const completion = deliverToLead(entry);
+    const previous = previousLeadReport(entry);
+    const current = { ...view(entry, completion), ...(previous && { previousLeadReport: previous }) };
     if (!includeActivity) return current;
     try {
       return { ...current, activity: reviewActivity(entry) };

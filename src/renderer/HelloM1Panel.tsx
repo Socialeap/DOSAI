@@ -92,7 +92,9 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
   const prior = !!view?.pairing && !!view.digest && !active;
   const denied = !prior && view?.progress === 'denied';
   const legacy = view?.status === 'complete' && !view.progress && !prior;
-  const examples = !busy && !error ? view?.leadReportExamples : undefined;
+  const previousReport = !busy && !error ? view?.previousLeadReport : undefined;
+  const examples = !busy && !error ? view?.leadReportExamples ?? previousReport?.examples : undefined;
+  const recommendation = previousReport?.recommendation ?? view?.recommendation;
   const step = !view || error ? 0 : prior ? (ready ? 1 : 0) : view.status === 'complete' ? 4 :
     view.progress === 'approved' || view.progress === 'approved-held' ? 3 : view.progress && view.progress !== 'transferring' ? 2 :
     ready || view.digest ? 1 : 0;
@@ -121,10 +123,13 @@ export function HelloM1Panel({ hello }: { readonly hello: ReturnType<typeof useH
           view ? describe(view) : 'Checking local status…'}</strong>
         {pending && !active && !error && <span>{seconds}s remaining</span>}
       </div>
-      {examples && <h3 id="hello-lead-report" tabIndex={-1}>Saved Hello! report</h3>}
-      {view?.recommendation && <p className="hello-summary" data-lead-delivery={view.leadDeliveryId}>
-        {prior ? 'Previous report · ' : ''}{view.leadDeliveryId && 'Local lead received report · '}
-        {view.reportStatus} · {view.findings} reported · {view.recommendation}
+      {examples && <h3 id={previousReport ? 'hello-previous-report' : 'hello-lead-report'} tabIndex={-1}>
+        {previousReport ? 'Previous Hello! report' : 'Saved Hello! report'}
+      </h3>}
+      {recommendation && <p className="hello-summary" data-lead-delivery={view?.leadDeliveryId}
+        data-previous-lead-delivery={previousReport?.deliveryId}>
+        {(prior || previousReport) && 'Previous report · '}{view?.leadDeliveryId && 'Local lead received report · '}
+        {previousReport?.reportStatus ?? view?.reportStatus} · {previousReport?.examples.length ?? view?.findings} reported · {recommendation}
       </p>}
       {examples && (examples.length > 0 ? <div className="practice-results">
         <ul aria-label="Hello! report examples">
