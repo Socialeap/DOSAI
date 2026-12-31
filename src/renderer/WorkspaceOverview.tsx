@@ -1,5 +1,5 @@
 import type { useHelloM1 } from './HelloM1Panel';
-import type { useVisitPractice } from './VisitPracticePanel';
+import { reviewerNames, type useVisitPractice } from './VisitPracticePanel';
 import { TeamDrawer } from './TeamDrawer';
 import { useTeamRoster } from './TeamJoinControls';
 import { WorkspaceJump } from './WorkspaceJump';
@@ -27,10 +27,22 @@ function InboxAction({ item, practice }: { readonly item: InboxItem; readonly pr
     case 'resume':
     case 'acknowledge': {
       const action = item.action;
-      return <button id={id} className="primary" type="button" disabled={!!practice.pending}
-        onClick={() => void practice.act(action)}>
-        {action === 'resume' ? 'Resume review' : 'Confirm receipt of 2 findings'}
-      </button>;
+      const isReceipt = action === 'acknowledge';
+      return <>
+        {isReceipt && <ul className="workspace-receipt-findings" aria-label="Findings to acknowledge">
+          {practice.pendingFindings.map(finding => (
+            <li key={finding.deliveryId}>
+              <strong>{reviewerNames[finding.task]}</strong>
+              <p>{finding.note}</p>
+            </li>
+          ))}
+        </ul>}
+        <button id={id} className="primary" type="button"
+          disabled={!!practice.pending || (isReceipt && practice.pendingFindings.length !== 2)}
+          onClick={() => void practice.act(action)}>
+          {isReceipt ? 'Confirm receipt of 2 findings' : 'Resume review'}
+        </button>
+      </>;
     }
   }
 }

@@ -141,7 +141,7 @@
   display: grid;
   gap: 8px;
 }
-.workspace-inbox-items li {
+.workspace-inbox-items > li {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 9px;
@@ -154,6 +154,21 @@
 .workspace-inbox-items h4 { font-size: 14px; line-height: 1.3; }
 .workspace-inbox-items p { margin: 3px 0; }
 .workspace-inbox-items button { margin-top: 5px; }
+.workspace-receipt-findings {
+  display: grid;
+  gap: 6px;
+  margin: 9px 0;
+  padding: 0;
+  list-style: none;
+}
+.workspace-receipt-findings li {
+  padding: 7px 9px;
+  border-left: 2px solid var(--workspace-border);
+  border-radius: 0 6px 6px 0;
+  background: #1e262d;
+}
+.workspace-receipt-findings strong { font-size: 12px; }
+.workspace-receipt-findings p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .workspace-item-device {
   padding: 3px 5px;
   border-radius: 4px;
