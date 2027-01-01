@@ -295,7 +295,9 @@ if (!process.versions.electron) {
       const deliveryId = () => read(m1 + '.querySelector("[data-lead-delivery]")?.dataset.leadDelivery ?? null');
       const drawer = 'document.getElementById("team-drawer")';
       const teamReviewer = drawer + '.querySelector("[data-station=gemma-reviewer]")';
-      const reportAction = drawer + '.querySelector("[data-station=local-lead] button[aria-controls=hello-lead-report]")';
+      const leadAction = target => drawer + '.querySelector("[data-station=local-lead] button[aria-controls=' + target + ']")';
+      const reportAction = leadAction('hello-lead-report');
+      const previousAction = leadAction('hello-previous-report');
       async function openTeam() {
         await read('document.querySelector(".team-trigger").click()');
         assert.ok(await read(drawer + '.matches(":popover-open")'));
@@ -309,12 +311,13 @@ if (!process.versions.electron) {
         try { return db.prepare('SELECT count(*) AS n FROM checkpoints').get().n; }
         finally { db.close(); }
       };
-      async function openSavedHelloReport() {
+      async function openSavedHelloReport(previous = false) {
         if (!(await read(drawer + '.matches(":popover-open")'))) await openTeam();
-        assert.equal(await read(reportAction + '?.textContent'), 'View Hello! report');
+        const action = previous ? previousAction : reportAction;
+        assert.equal(await read(action + '?.textContent'), previous ? 'Previous Hello! report' : 'View Hello! report');
         const approvalsBefore = approvals.slice();
-        await read(reportAction + '.click()');
-        assert.equal(await read('document.activeElement?.id'), 'hello-lead-report');
+        await read(action + '.click()');
+        assert.equal(await read('document.activeElement?.id'), previous ? 'hello-previous-report' : 'hello-lead-report');
         assert.equal(await read(drawer + '.matches(":popover-open")'), false);
         const examples = await read(`Array.from(${m1}.querySelectorAll('[aria-label="Hello! report examples"] li'))
           .map(item => [item.querySelector('b').textContent, item.querySelector('p').textContent])`);
@@ -324,6 +327,11 @@ if (!process.versions.electron) {
         ]);
         assert.deepEqual(approvals, approvalsBefore);
         assert.equal(deliveryCount(), 1);
+        if (previous) {
+          assert.equal(await deliveryId(), null);
+          assert.equal(await read(m1 + '.querySelector("[data-previous-lead-delivery]")?.dataset.previousLeadDelivery'),
+            readFileSync(join(dir, 'lead-delivery'), 'utf8'));
+        }
       }
       if (phase.endsWith('-restore')) {
         if (phase === 'm1-completion-restore') {
@@ -339,6 +347,7 @@ if (!process.versions.electron) {
           await see(phase === 'm1-restore' ? 'Intake stopped' : 'Outcome unknown');
           assert.equal(await deliveryId(), null);
           assert.equal(await read(reportAction), null);
+          await openSavedHelloReport(true);
         }
         assert.equal(deliveryCount(), 1);
         assert.deepEqual(approvals, []);
@@ -376,6 +385,11 @@ if (!process.versions.electron) {
         store.progress(link, assignmentSha256, 'requested');
         await see('Approval requested');
         await waitFor('Review Hello! on the M1', inbox);
+        if (phase === 'm1-unknown') {
+          await openSavedHelloReport(true);
+          await openSavedHelloReport(true);
+          await waitFor('Review Hello! on the M1', inbox);
+        }
         if (phase === 'm1-report') {
           await waitFor('M1 approval requested', teamReviewer);
           await checkHomeStation('gemma-reviewer', 'Review Hello! on the M1', 'm1-heading');
@@ -390,6 +404,7 @@ if (!process.versions.electron) {
         await waitFor('Waiting for a report', reviewer);
         assert.equal(await read(inbox + '.querySelector("[data-inbox-item=hello-m1]")'), null);
         assert.equal(await read(reportAction), null);
+        if (phase === 'm1-report') assert.equal(await read(previousAction), null);
         const bytes = Buffer.from('{"status":"findings","examples":[{"label":"AAA","limit":2},{"label":"*AAAA","limit":4}]}');
         const receipt = { assignmentId, assignmentSha256, planSha256, report: parseModelReply(assignment, bytes),
           status: 'COMPLETED', modelLaunchAttempted: true, workerIO: { stdoutBytes: bytes.length, stderrBytes: 0 } };
